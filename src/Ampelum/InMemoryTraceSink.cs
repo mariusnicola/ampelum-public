@@ -10,9 +10,31 @@ namespace SignalGrid.Ampelum;
 public sealed class InMemoryTraceSink : ITraceSink, IInspectableSink
 {
     readonly ConcurrentQueue<TraceRecord> _records = new();
+    readonly Action<TraceRecord>? _onWrite;
+
+    /// <summary>Creates a sink that only stores records.</summary>
+    public InMemoryTraceSink() { }
+
+    /// <summary>
+    /// Creates a sink that stores each record, then calls <paramref name="onWrite"/> with it on the
+    /// writing thread. Parallel writes can call it at the same time and out of <see cref="Records"/> order.
+    /// An exception from <paramref name="onWrite"/> keeps the stored record and reaches the caller of
+    /// <see cref="Write"/>; <see cref="Predict{TSig}"/> logs it and goes on. <see cref="Clear"/> does not call it.
+    /// </summary>
+    /// <param name="onWrite">Called once per written record.</param>
+    /// <exception cref="ArgumentNullException"><paramref name="onWrite"/> is null.</exception>
+    public InMemoryTraceSink(Action<TraceRecord> onWrite)
+    {
+        ArgumentNullException.ThrowIfNull(onWrite);
+        _onWrite = onWrite;
+    }
 
     /// <inheritdoc/>
-    public void Write(TraceRecord record) => _records.Enqueue(record);
+    public void Write(TraceRecord record)
+    {
+        _records.Enqueue(record);
+        _onWrite?.Invoke(record);
+    }
 
     /// <summary>
     /// Returns a snapshot of all recorded traces in insertion order.
