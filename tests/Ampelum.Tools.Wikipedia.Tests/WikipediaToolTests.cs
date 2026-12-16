@@ -60,20 +60,42 @@ public sealed class WikipediaToolTests
         tool.Title.ShouldBe("X");
     }
 
+    [Fact]
+    public async Task Wikipedia_A404IsAnHttpRequestExceptionWithStatusNotFound()
+    {
+        using var http = new HttpClient(new StubHandler("", out _, HttpStatusCode.NotFound));
+        var tool = new WikipediaTool(http, "Missing");
+        var ex = await Should.ThrowAsync<HttpRequestException>(
+            async () => await tool.InvokeAsync(TestContext.Current.CancellationToken));
+        ex.StatusCode.ShouldBe(HttpStatusCode.NotFound);
+    }
+
+    [Fact]
+    public async Task Wikipedia_A500IsAnHttpRequestExceptionWithStatus500()
+    {
+        using var http = new HttpClient(new StubHandler("", out _, HttpStatusCode.InternalServerError));
+        var tool = new WikipediaTool(http, "Broken");
+        var ex = await Should.ThrowAsync<HttpRequestException>(
+            async () => await tool.InvokeAsync(TestContext.Current.CancellationToken));
+        ex.StatusCode.ShouldBe(HttpStatusCode.InternalServerError);
+    }
+
     sealed class StubHandler : HttpMessageHandler
     {
         readonly string _json;
         readonly CapturedRequest _capture;
-        public StubHandler(string json, out CapturedRequest capture)
+        readonly HttpStatusCode _status;
+        public StubHandler(string json, out CapturedRequest capture, HttpStatusCode status = HttpStatusCode.OK)
         {
             _json = json;
             _capture = new CapturedRequest();
+            _status = status;
             capture = _capture;
         }
         protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
         {
             _capture.RequestUri = request.RequestUri;
-            return Task.FromResult(new HttpResponseMessage(HttpStatusCode.OK)
+            return Task.FromResult(new HttpResponseMessage(_status)
             {
                 Content = new StringContent(_json, System.Text.Encoding.UTF8, "application/json")
             });

@@ -1,4 +1,5 @@
 using System.Reflection;
+using Microsoft.CodeAnalysis.Scripting;
 using SignalGrid.Ampelum.Tools;
 using SignalGrid.Ampelum.Tools.CodeInterpreter;
 using Shouldly;
@@ -41,5 +42,33 @@ public sealed class CodeInterpreterToolTests
         var attr = typeof(CodeInterpreterTool).GetCustomAttribute<ToolCategoryAttribute>();
         attr.ShouldNotBeNull();
         attr!.Kind.ShouldBe(ToolCategoryKind.Compute);
+    }
+
+    [Fact]
+    public async Task CodeInterpreter_ACompileErrorThrowsWithTheDiagnostic()
+    {
+        var tool = new CodeInterpreterTool("1 +");
+        var ex = await Should.ThrowAsync<CompilationErrorException>(
+            async () => await tool.InvokeAsync(TestContext.Current.CancellationToken));
+        ex.Message.ShouldContain("CS");
+    }
+
+    [Fact]
+    public async Task CodeInterpreter_ARuntimeExceptionReachesTheCaller()
+    {
+        var tool = new CodeInterpreterTool("throw new InvalidOperationException(\"boom\");");
+        var ex = await Should.ThrowAsync<InvalidOperationException>(
+            async () => await tool.InvokeAsync(TestContext.Current.CancellationToken));
+        ex.Message.ShouldBe("boom");
+    }
+
+    [Fact]
+    public async Task CodeInterpreter_HonoursACancelledToken()
+    {
+        var tool = new CodeInterpreterTool("1 + 1");
+        using var cts = new CancellationTokenSource();
+        cts.Cancel();
+        await Should.ThrowAsync<OperationCanceledException>(
+            async () => await tool.InvokeAsync(cts.Token));
     }
 }

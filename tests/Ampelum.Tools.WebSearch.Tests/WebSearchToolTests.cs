@@ -75,6 +75,44 @@ public sealed class WebSearchToolTests
         p.LastTopK.ShouldBe(3);
     }
 
+    [Fact]
+    public async Task WebSearch_ProviderFailureReachesTheCaller()
+    {
+        var tool = new WebSearchTool(new ThrowingProvider(), "q");
+        var ex = await Should.ThrowAsync<HttpRequestException>(
+            async () => await tool.InvokeAsync(TestContext.Current.CancellationToken));
+        ex.Message.ShouldContain("503");
+    }
+
+    [Fact]
+    public async Task WebSearch_PassesTheCancelledTokenToTheProvider()
+    {
+        var provider = new CancelObservingProvider();
+        var tool = new WebSearchTool(provider, "q");
+        using var cts = new CancellationTokenSource();
+        cts.Cancel();
+        await Should.ThrowAsync<OperationCanceledException>(
+            async () => await tool.InvokeAsync(cts.Token));
+        provider.SawCancelled.ShouldBeTrue();
+    }
+
+    sealed class ThrowingProvider : IWebSearchProvider
+    {
+        public ValueTask<IReadOnlyList<SearchResult>> SearchAsync(string query, int topK, CancellationToken ct)
+            => throw new HttpRequestException("503");
+    }
+
+    sealed class CancelObservingProvider : IWebSearchProvider
+    {
+        public bool SawCancelled;
+        public ValueTask<IReadOnlyList<SearchResult>> SearchAsync(string query, int topK, CancellationToken ct)
+        {
+            SawCancelled = ct.IsCancellationRequested;
+            ct.ThrowIfCancellationRequested();
+            return ValueTask.FromResult<IReadOnlyList<SearchResult>>(Array.Empty<SearchResult>());
+        }
+    }
+
     sealed class ZeroProvider : IWebSearchProvider
     {
         public int LastTopK;
