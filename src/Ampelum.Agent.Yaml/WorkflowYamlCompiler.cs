@@ -13,6 +13,12 @@ namespace SignalGrid.Ampelum.Agent.Yaml;
 /// <param name="Errors">Every static validation error found. A compiler collects all of them rather than failing on the first, so an author can fix a document in one pass.</param>
 public sealed record WorkflowCompilationResult(bool Success, WorkflowArtifact? Artifact, IReadOnlyList<string> Errors)
 {
+    /// <summary>
+    /// What compiles but cannot run as written: a step that is not a join and depends, directly or through other
+    /// steps, on two targets of one branch is always skipped. Empty when compilation failed.
+    /// </summary>
+    public IReadOnlyList<string> Warnings { get; init; } = [];
+
     internal static WorkflowCompilationResult Fail(IReadOnlyList<string> errors) => new(false, null, errors);
     internal static WorkflowCompilationResult Ok(WorkflowArtifact artifact) => new(true, artifact, []);
 }
@@ -182,6 +188,10 @@ public static class WorkflowYamlCompiler
                 if (!stepIds.Contains(dependency))
                     errors.Add($"Step '{step.StepId}' depends on unknown step '{dependency}'.");
 
+            // The runtime keys a step's dependencies by id, so an id listed twice would crash a run, not fail here.
+            foreach (var repeated in step.DependsOn.GroupBy(d => d, StringComparer.Ordinal).Where(g => g.Count() > 1))
+                errors.Add($"Step '{step.StepId}' lists '{repeated.Key}' more than once in depends_on; list each step once.");
+
             if (step.Kind == WorkflowStepKind.Branch)
             {
                 if (step.BranchTargets is null || step.BranchTargets.Count == 0)
@@ -190,13 +200,7 @@ public static class WorkflowYamlCompiler
                 {
                     foreach (var target in step.BranchTargets)
                         if (!stepIds.Contains(target))
-                            errors.Add($"Branch step '{step.StepId}' targets unknown step '{target}'.");
-
-                    var hasExplicitJoin = steps.Any(candidate =>
-                        candidate.Kind == WorkflowStepKind.Join
-                        && step.BranchTargets.All(target => candidate.DependsOn.Contains(target, StringComparer.Ordinal)));
-                    if (!hasExplicitJoin)
-                        errors.Add($"Branch step '{step.StepId}' has no explicit join step reconverging all of its branch targets.");
+                            errors.Add($"Branch step '{step.StepId}' targets unknown step '{target}'. Valid step ids: {string.Join(", ", stepIds)}.");
                 }
             }
 
@@ -210,6 +214,10 @@ public static class WorkflowYamlCompiler
 
             if (step.Kind == WorkflowStepKind.Loop && step.MaxIterations is not (> 0))
                 errors.Add($"Loop step '{step.StepId}' must declare a positive max_iterations bound.");
+
+            // The Agent package holds WorkflowEscalations.ReasonOf; this package references only Contracts.
+            if (step.Kind == WorkflowStepKind.Escalate && !(step.Inputs?.TryGetValue("reason", out var reason) == true && !string.IsNullOrWhiteSpace(reason)))
+                errors.Add($"Step '{step.StepId}' of kind escalate needs a non-blank 'reason' input.");
         }
 
         WorkflowObjective? objective = null;
@@ -342,7 +350,8 @@ public static class WorkflowYamlCompiler
         var policyHash = Hash(policy is null ? "" : JsonSerializer.Serialize(policy, HashJsonOptions));
         var artifactHash = Hash(JsonSerializer.Serialize(definition, HashJsonOptions));
 
-        return WorkflowCompilationResult.Ok(new WorkflowArtifact(artifactHash, schemaHash, policyHash, definition));
+        return WorkflowCompilationResult.Ok(new WorkflowArtifact(artifactHash, schemaHash, policyHash, definition))
+            with { Warnings = BranchPathWarnings.For(steps) };
     }
 
     private static bool ValidateBudget(WorkflowBudget budget, string owner, List<string> errors)

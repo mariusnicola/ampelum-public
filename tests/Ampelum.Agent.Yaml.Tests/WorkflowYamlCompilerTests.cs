@@ -126,7 +126,7 @@ public sealed class WorkflowYamlCompilerTests
     }
 
     [Fact]
-    public void Compile_BranchWithoutExplicitJoin_Fails()
+    public void Compile_BranchWithoutExplicitJoin_SucceedsWithoutWarnings()
     {
         const string yaml = """
             id: branch-no-join
@@ -143,8 +143,8 @@ public sealed class WorkflowYamlCompilerTests
 
         var result = WorkflowYamlCompiler.Compile(yaml);
 
-        result.Success.ShouldBeFalse();
-        result.Errors.ShouldContain(e => e.Contains("no explicit join"));
+        result.Success.ShouldBeTrue(string.Join("; ", result.Errors));
+        result.Warnings.ShouldBeEmpty();
     }
 
     [Fact]
