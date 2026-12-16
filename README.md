@@ -167,7 +167,7 @@ dotnet test tests/Ampelum.Samples.DocumentReview.Tests
 |---|---|
 | Core runtime | `Ampelum`, `Ampelum.Testing`, `Ampelum.SourceGenerator`, `Ampelum.Analyzers` |
 | Retrieval and storage | `Ampelum.Retrieval`, `Ampelum.Retrieval.Reranking`, `Ampelum.Persistence.Sqlite`, `Ampelum.VectorStores.PgVector`, `Ampelum.VectorStores.Pinecone`, `Ampelum.VectorStores.Qdrant` |
-| Agents and workflows | `Ampelum.Agent`, `Ampelum.Agent.Contracts`, `Ampelum.Agent.Tools`, `Ampelum.Agent.Synthesis`, `Ampelum.Agent.Postgres`, `Ampelum.Agent.Yaml` |
+| Agents and workflows | `Ampelum.Agent`, `Ampelum.Agent.Contracts`, `Ampelum.Agent.Tools`, `Ampelum.Agent.Synthesis`, `Ampelum.Agent.Postgres`, `Ampelum.Agent.Yaml`, `Ampelum.Agent.OpenApi` |
 | Ready-made tools | `Ampelum.Tools.Calculator`, `Ampelum.Tools.CodeInterpreter`, `Ampelum.Tools.WebSearch`, `Ampelum.Tools.Wikipedia`, `Ampelum.Mcp` |
 | Hosting and tooling | `Ampelum.Host`, `Ampelum.Host.Contracts`, `Ampelum.Cli`, `Ampelum.Repl`, `Ampelum.Templates` |
 | Observability | `Ampelum.Observability.LangFuse`, `Ampelum.Observability.LangSmith`, `Ampelum.Observability.Phoenix` |
@@ -221,6 +221,7 @@ Safety and resilience
 
 - PII redaction reaches the audit log only. `PiiRedactionHook` publishes a redacted copy of the inputs in hook metadata and redacts the outputs in its after step, and `AuditHook` writes those. The prompt sent to the model, the value returned to the caller and the trace record are built from the unredacted text (`src/Ampelum/Safety/Pii/PiiRedactionHook.cs`, `src/Ampelum/Predict.cs`).
 - `RetryHook` computes an exponential backoff with jitter and stores it in hook metadata as `retry.next_delay_ms`. Nothing waits on it (`src/Ampelum/Hooks/RetryHook.cs`, lines 80 to 87).
+- `DurableWorkflowRuntime.RetryDelay` waits between the tries of a node, but the wait is not stored. A process that stops during the wait retries at once after `ResumeAsync`.
 
 Optimizers
 

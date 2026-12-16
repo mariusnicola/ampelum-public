@@ -67,3 +67,23 @@ HANDOFF.md
 /workspace/
 *.log
 coverage.lcov*
+.claude/work/
+
+# Private working notes and generated output (public showcase repo): do not publish
+/target/
+/graphify-out/
+*.stackdump
+/TASKS.md
+/BUGS.md
+/authorizations.md
+/docs/plans/
+/samples/Ampelum.Samples.SopToWorkflow/BUILD-PLAN.md
+**/out/
+**/tmp/
+**/experience.jsonl
+# SopToWorkflow generated library (default is outside the repo; SOP_LIBRARY or --out can point inside it).
+# Only the generated subfolders: git ignore is case-insensitive here, so a plain library/ would hide the source folder Library/.
+**/library/workflows/
+**/library/usecases/
+# Private uploaded scenario documents (a zip holding a real product document) are never published.
+PRD_*.zip
