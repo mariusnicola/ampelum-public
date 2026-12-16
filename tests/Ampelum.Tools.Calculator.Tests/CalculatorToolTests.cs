@@ -50,4 +50,22 @@ public sealed class CalculatorToolTests
         cts.Cancel();
         await Should.ThrowAsync<OperationCanceledException>(async () => await tool.InvokeAsync(cts.Token));
     }
+
+    [Fact]
+    public async Task Calculator_RefusesASyntaxError()
+    {
+        var tool = new CalculatorTool("2 +");
+        var ex = await Should.ThrowAsync<System.Data.SyntaxErrorException>(
+            async () => await tool.InvokeAsync(TestContext.Current.CancellationToken));
+        ex.GetType().FullName.ShouldBe("System.Data.SyntaxErrorException");
+    }
+
+    [Fact]
+    public async Task Calculator_RefusesAMethodCall()
+    {
+        var tool = new CalculatorTool("Math.Max(1, 2)");
+        var ex = await Should.ThrowAsync<System.Data.EvaluateException>(
+            async () => await tool.InvokeAsync(TestContext.Current.CancellationToken));
+        ex.GetType().FullName.ShouldBe("System.Data.EvaluateException");
+    }
 }

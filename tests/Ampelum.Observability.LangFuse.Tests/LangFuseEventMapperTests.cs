@@ -95,4 +95,19 @@ public sealed class LangFuseEventMapperTests
     {
         Should.Throw<ArgumentNullException>(() => new LangFuseEventMapper().Map(null!, false));
     }
+
+    sealed record ProviderReply(string Marker);
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void Exporters_do_not_send_the_raw_reply(bool includeAuditPayload)
+    {
+        const string marker = "raw-reply-marker";
+        var record = TraceRecordBuilder.Sample() with { ModelId = "model-1", ProviderResponse = new ProviderReply(marker) };
+
+        var events = new LangFuseEventMapper().Map(record, includeAuditPayload);
+
+        System.Text.Json.JsonSerializer.Serialize(events).ShouldNotContain(marker);
+    }
 }
