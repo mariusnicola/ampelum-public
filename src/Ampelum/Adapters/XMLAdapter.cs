@@ -2,6 +2,7 @@
 using System.Xml;
 using System.Xml.Linq;
 using SignalGrid.Ampelum.Exceptions;
+using SignalGrid.Ampelum.Internal;
 using Microsoft.Extensions.AI;
 
 namespace SignalGrid.Ampelum.Adapters;
@@ -42,6 +43,7 @@ public sealed class XMLAdapter : IAdapter
         IReadOnlyDictionary<string, object?> inputs,
         IReadOnlyList<Example> demos)
     {
+        FieldText.RefuseRecords(signature, nameof(XMLAdapter));
         var system = new StringBuilder();
         if (!string.IsNullOrWhiteSpace(signature.Instructions))
             system.AppendLine(signature.Instructions).AppendLine();
@@ -52,13 +54,13 @@ public sealed class XMLAdapter : IAdapter
         foreach (var demo in demos)
         {
             msgs.Add(new ChatMessage(ChatRole.User,
-                RenderXml("Inputs", signature.Inputs.Select(f => f.Name), demo.Inputs)));
+                RenderXml("Inputs", signature.Inputs, demo.Inputs)));
             msgs.Add(new ChatMessage(ChatRole.Assistant,
-                RenderXml("Outputs", signature.Outputs.Select(f => f.Name), demo.Outputs)));
+                RenderXml("Outputs", signature.Outputs, demo.Outputs)));
         }
 
         msgs.Add(new ChatMessage(ChatRole.User,
-            RenderXml("Inputs", signature.Inputs.Select(f => f.Name), inputs)));
+            RenderXml("Inputs", signature.Inputs, inputs)));
         return msgs;
     }
 
@@ -98,30 +100,35 @@ public sealed class XMLAdapter : IAdapter
             }
             else
             {
-                result[field.Name] = ConvertTo(el.Value, field.ClrType);
+                result[field.Name] = FieldText.Parse(signature, field, el.Value, text, nameof(XMLAdapter), ConvertTo);
             }
         }
         return result;
     }
 
-    static string RenderXml(string root, IEnumerable<string> fieldNames, IReadOnlyDictionary<string, object?> values)
+    static string RenderXml(string root, IReadOnlyList<Field> fields, IReadOnlyDictionary<string, object?> values)
     {
         var sb = new StringBuilder();
         sb.Append('<').Append(root).Append('>');
-        foreach (var name in fieldNames)
+        foreach (var field in fields)
         {
-            sb.Append('<').Append(name).Append('>');
-            if (values.TryGetValue(name, out var v) && v is not null)
-                sb.Append(System.Security.SecurityElement.Escape(v.ToString() ?? ""));
-            sb.Append("</").Append(name).Append('>');
+            sb.Append('<').Append(field.Name).Append('>');
+            if (values.TryGetValue(field.Name, out var v) && v is not null)
+                sb.Append(System.Security.SecurityElement.Escape(FieldText.Structured(field.ClrType, v) ?? v.ToString() ?? ""));
+            sb.Append("</").Append(field.Name).Append('>');
         }
         sb.Append("</").Append(root).Append('>');
         return sb.ToString();
     }
 
-    static object? ConvertTo(string raw, Type t)
+    static object? ConvertTo(string raw, Type fieldType)
     {
+        var underlying = Nullable.GetUnderlyingType(fieldType);
+        // Format writes a null as an empty element, so an empty element of a nullable value reads back as null.
+        if (underlying is not null && string.IsNullOrWhiteSpace(raw)) return null;
+        var t = underlying ?? fieldType;
         if (t == typeof(string)) return raw;
+        if (FieldText.IsStructured(t)) return FieldText.Read(raw, t);
         if (t == typeof(int)) return int.Parse(raw, System.Globalization.CultureInfo.InvariantCulture);
         if (t == typeof(long)) return long.Parse(raw, System.Globalization.CultureInfo.InvariantCulture);
         if (t == typeof(double)) return double.Parse(raw, System.Globalization.CultureInfo.InvariantCulture);

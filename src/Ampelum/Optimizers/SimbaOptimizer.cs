@@ -235,8 +235,7 @@ public sealed class SimbaOptimizer<TProgram> : IOptimizer<TProgram>
     static string Describe(RunRecord run) =>
         run.Actual is null ? $"(the run failed: {run.Error})" : RenderFields(run.Actual);
 
-    static string RenderFields(IReadOnlyDictionary<string, object?> fields) =>
-        string.Join(", ", fields.Select(kv => $"{kv.Key}={Convert.ToString(kv.Value, CultureInfo.InvariantCulture)}"));
+    static string RenderFields(IReadOnlyDictionary<string, object?> fields) => SignalGrid.Ampelum.Internal.FieldText.Describe(fields);
 
     static int Derive(int seed, int salt) => unchecked(seed * 7919 + salt);
 

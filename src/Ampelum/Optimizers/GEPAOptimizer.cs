@@ -256,17 +256,14 @@ public sealed class GEPAOptimizer<TProgram> : IOptimizer<TProgram>
         {
             var record = records[i];
             sb.Append("Record ").Append(i + 1).Append(":\n");
-            sb.Append("Inputs: ").Append(RenderFields(record.Example.Inputs)).Append('\n');
-            sb.Append("Outputs: ").Append(record.Actual is null ? "(none)" : RenderFields(record.Actual)).Append('\n');
+            sb.Append("Inputs: ").Append(Internal.FieldText.Describe(record.Example.Inputs)).Append('\n');
+            sb.Append("Outputs: ").Append(record.Actual is null ? "(none)" : Internal.FieldText.Describe(record.Actual)).Append('\n');
             sb.Append("Score: ").Append(record.Score.ToString("0.###", CultureInfo.InvariantCulture)).Append('\n');
             sb.Append("Feedback: ").Append(record.Feedback).Append("\n\n");
         }
         sb.Append("Write a new instruction for this module that fixes what the feedback criticizes and keeps what works.");
         return sb.ToString();
     }
-
-    static string RenderFields(IReadOnlyDictionary<string, object?> fields) =>
-        string.Join(", ", fields.Select(kv => $"{kv.Key}={Convert.ToString(kv.Value, CultureInfo.InvariantCulture)}"));
 
     static int Derive(int seed, int salt) => unchecked(seed * 7919 + salt);
 
@@ -479,7 +476,7 @@ public sealed class GEPAOptimizer<TProgram> : IOptimizer<TProgram>
             double score = metric.Score(actual, example.Outputs, _placeholderMeta);
             return new FeedbackScore(
                 score,
-                $"Expected {RenderFields(example.Outputs)}, got {RenderFields(actual)}.");
+                $"Expected {Internal.FieldText.Describe(example.Outputs)}, got {Internal.FieldText.Describe(actual)}.");
         }
 
         void Report(string phase, int step)

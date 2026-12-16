@@ -1,4 +1,5 @@
 ﻿using System.Diagnostics;
+using SignalGrid.Ampelum.Internal;
 using SignalGrid.Ampelum.Retrieval;
 using Microsoft.Extensions.AI;
 
@@ -99,5 +100,5 @@ public sealed class KnnFewShot<TProgram>
     }
 
     internal static string BuildQueryText(Example ex) =>
-        string.Join(" ", ex.Inputs.Values.Select(v => v?.ToString() ?? ""));
+        string.Join(" ", ex.Inputs.Values.Select(v => FieldText.Show(v) ?? ""));
 }

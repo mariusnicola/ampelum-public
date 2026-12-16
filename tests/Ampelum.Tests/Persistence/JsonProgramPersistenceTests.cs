@@ -231,9 +231,28 @@ public sealed class JsonProgramPersistenceTests : IDisposable
     }
 
     [Fact]
-    public async Task RoundTrip_ObjectValue_FallsBackToRawText()
+    public async Task RoundTrip_WholeNumber_ReloadsAsLong()
     {
-        // Exercise the JsonValueKind.Object/Array branch of UnboxJsonElement.
+        // 2^53 + 1 has no exact double, so this also catches a silent change of value.
+        var path = P("long.json");
+        var json = """
+            {"version":1,"tprogram_type":"X",
+             "demo_assignments":{"m":[{"inputs":{"n":9007199254740993},"outputs":{}}]},
+             "instruction_overrides":{}}
+            """;
+        await File.WriteAllTextAsync(path, json,
+            TestContext.Current.CancellationToken);
+
+        var loaded = await new JsonProgramPersistence().LoadAsync<FakeProg>(
+            path, TestContext.Current.CancellationToken);
+
+        loaded.DemosBySubmodule["m"][0].Inputs["n"].ShouldBeOfType<long>().ShouldBe(9007199254740993L);
+    }
+
+    [Fact]
+    public async Task RoundTrip_ObjectValue_StaysAnObject()
+    {
+        // Exercise the JsonValueKind.Object branch of UnboxJsonElement.
         var path = P("obj.json");
         var json = """
             {"version":1,"tprogram_type":"X",
@@ -246,7 +265,8 @@ public sealed class JsonProgramPersistenceTests : IDisposable
         var loaded = await new JsonProgramPersistence().LoadAsync<FakeProg>(
             path, TestContext.Current.CancellationToken);
 
-        loaded.DemosBySubmodule["m"][0].Inputs["o"].ShouldBeOfType<string>();
+        var element = loaded.DemosBySubmodule["m"][0].Inputs["o"].ShouldBeOfType<System.Text.Json.JsonElement>();
+        element.GetProperty("k").GetInt32().ShouldBe(1);
     }
 
     [Fact]

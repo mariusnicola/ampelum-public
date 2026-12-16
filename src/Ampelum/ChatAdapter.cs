@@ -19,6 +19,7 @@ public sealed class ChatAdapter : IAdapter, ITestableAdapter, IStreamingAdapter
         IReadOnlyList<Example> demos)
     {
         AdapterValidation.ValidateInputs(signature, inputs);
+        FieldText.RefuseRecords(signature, nameof(ChatAdapter));
         // v0.9a: image-generation OUTPUT (byte[]/Uri) is not supported in this milestone.
         foreach (var f in signature.Outputs)
         {
@@ -39,8 +40,7 @@ public sealed class ChatAdapter : IAdapter, ITestableAdapter, IStreamingAdapter
         return messages;
     }
 
-    static bool IsBinaryOrUri(Type t) =>
-        t == typeof(byte[]) || t == typeof(Uri);
+    static bool IsBinaryOrUri(Type t) => t == typeof(byte[]) || t == typeof(Uri);
 
     static ChatMessage BuildUserMessage(SignatureMetadata signature, IReadOnlyDictionary<string, object?> inputs)
     {
@@ -91,7 +91,7 @@ public sealed class ChatAdapter : IAdapter, ITestableAdapter, IStreamingAdapter
                     nameof(ChatAdapter),
                     text,
                     $"missing section '[[ ## {field.Name} ## ]]' â€” try JsonAdapter for structured-output providers");
-            outputs[field.Name] = ConvertTo(raw.Trim(), field.ClrType);
+            outputs[field.Name] = FieldText.Parse(signature, field, raw.Trim(), text, nameof(ChatAdapter), ConvertTo);
         }
         return outputs;
     }
@@ -100,8 +100,8 @@ public sealed class ChatAdapter : IAdapter, ITestableAdapter, IStreamingAdapter
     public ChatResponse FormatResponse(SignatureMetadata signature, IReadOnlyDictionary<string, object?> outputs)
     {
         AdapterValidation.ValidateOutputs(signature, outputs);
-        var text = RenderFields(signature.Outputs, outputs);
-        return new ChatResponse(new ChatMessage(ChatRole.Assistant, text));
+        FieldText.RefuseRecords(signature, nameof(ChatAdapter));
+        return new ChatResponse(new ChatMessage(ChatRole.Assistant, RenderFields(signature.Outputs, outputs)));
     }
 
     static string BuildSystem(SignatureMetadata s)
@@ -122,7 +122,7 @@ public sealed class ChatAdapter : IAdapter, ITestableAdapter, IStreamingAdapter
         foreach (var f in fields)
         {
             sb.Append("[[ ## ").Append(f.Name).Append(" ## ]]\n");
-            sb.AppendLine(Convert.ToString(values[f.Name], System.Globalization.CultureInfo.InvariantCulture));
+            sb.AppendLine(FieldText.Structured(f.ClrType, values[f.Name]) ?? Convert.ToString(values[f.Name], System.Globalization.CultureInfo.InvariantCulture));
         }
         return sb.ToString().TrimEnd();
     }
@@ -231,17 +231,13 @@ public sealed class ChatAdapter : IAdapter, ITestableAdapter, IStreamingAdapter
 
     static bool IsAsciiWs(char c) => c == ' ' || c == '\t' || c == '\r' || c == '\n';
 
-    static string? ExtractText(ChatResponse response)
-    {
-        if (response.Messages.Count == 0) return null;
-        return response.Text;
-    }
+    static string? ExtractText(ChatResponse response) => response.Messages.Count == 0 ? null : response.Text;
 
     static object? ConvertTo(string raw, Type type)
     {
         var u = Nullable.GetUnderlyingType(type) ?? type;
         if (u == typeof(string)) return raw;
-        if (u.IsEnum) return Enum.Parse(u, raw, ignoreCase: true);
+        if (FieldText.IsStructured(u)) return FieldText.Read(raw, u);
         if (u == typeof(Guid)) return Guid.Parse(raw);
         if (u == typeof(DateTime)) return DateTime.Parse(raw, System.Globalization.CultureInfo.InvariantCulture, System.Globalization.DateTimeStyles.RoundtripKind);
         if (u == typeof(DateTimeOffset)) return DateTimeOffset.Parse(raw, System.Globalization.CultureInfo.InvariantCulture);
@@ -301,7 +297,7 @@ public sealed class ChatAdapter : IAdapter, ITestableAdapter, IStreamingAdapter
                     state.AccumulatedText,
                     $"missing streaming output field '{field.Name}'");
 
-            final[field.Name] = ConvertTo(fieldRaw.Trim(), field.ClrType);
+            final[field.Name] = FieldText.Parse(signature, field, fieldRaw.Trim(), state.AccumulatedText, nameof(ChatAdapter), ConvertTo);
         }
         return final;
     }
