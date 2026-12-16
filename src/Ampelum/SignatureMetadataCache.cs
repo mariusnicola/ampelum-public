@@ -1,5 +1,6 @@
 ﻿using System.Collections.Concurrent;
 using System.Reflection;
+using System.Text.Json.Serialization;
 using SignalGrid.Ampelum.Exceptions;
 using SignalGrid.Ampelum.Internal;
 
@@ -111,25 +112,42 @@ public static class SignatureMetadataCache
         return new SignatureMetadata(t, instructions, inputs, outputs);
     }
 
-    static bool IsRecord(Type t) =>
+    internal static bool IsRecord(Type t) =>
         t.GetMethod("<Clone>$", BindingFlags.Instance | BindingFlags.NonPublic | BindingFlags.Public) is not null;
 
-    static bool IsSupportedType(Type t)
+    /// <summary>The item type of an array or of a supported list type, else null.</summary>
+    internal static Type? ListElementType(Type t)
+    {
+        if (t.IsArray) return t.GetElementType();
+        if (!t.IsGenericType) return null;
+        var def = t.GetGenericTypeDefinition();
+        return def == typeof(List<>) || def == typeof(IReadOnlyList<>) || def == typeof(IList<>) || def == typeof(IEnumerable<>)
+            ? t.GetGenericArguments()[0]
+            : null;
+    }
+
+    // enclosing holds the records being checked on the way down, so that a record that contains itself is refused.
+    static bool IsSupportedType(Type t, HashSet<Type>? enclosing = null)
     {
         var u = Nullable.GetUnderlyingType(t) ?? t;
         if (u == typeof(string)) return true;
-        if (u.IsPrimitive) return true;
+        if (u.IsPrimitive || u == typeof(decimal)) return true;
         if (u.IsEnum) return true;
         if (u == typeof(DateTime) || u == typeof(DateTimeOffset) || u == typeof(Guid)) return true;
         // v0.9a: System.Uri is a supported field type for multi-modal image input.
         if (u == typeof(Uri)) return true;
-        if (u.IsArray) return IsSupportedType(u.GetElementType()!);
-        if (u.IsGenericType)
-        {
-            var def = u.GetGenericTypeDefinition();
-            if (def == typeof(List<>) || def == typeof(IReadOnlyList<>) || def == typeof(IList<>) || def == typeof(IEnumerable<>))
-                return IsSupportedType(u.GetGenericArguments()[0]);
-        }
-        return false;
+        if (ListElementType(u) is { } element) return IsSupportedType(element, enclosing);
+        return IsRecord(u) && IsSupportedRecord(u, enclosing ?? []);
+    }
+
+    static bool IsSupportedRecord(Type record, HashSet<Type> enclosing)
+    {
+        if (!enclosing.Add(record)) return false;
+        var supported = record.GetProperties(BindingFlags.Public | BindingFlags.Instance)
+            .Where(p => p.GetIndexParameters().Length == 0
+                && p.GetCustomAttribute<JsonIgnoreAttribute>() is not { Condition: JsonIgnoreCondition.Always })
+            .All(p => IsSupportedType(p.PropertyType, enclosing));
+        enclosing.Remove(record);
+        return supported;
     }
 }

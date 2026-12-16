@@ -2,6 +2,7 @@
 using System.Text.Json;
 using SignalGrid.Ampelum.Exceptions;
 using SignalGrid.Ampelum.Hooks;
+using SignalGrid.Ampelum.Internal;
 using Microsoft.Extensions.AI;
 
 namespace SignalGrid.Ampelum.Adapters;
@@ -35,8 +36,11 @@ public sealed class TwoStepAdapter : IAdapter
     public IReadOnlyList<ChatMessage> Format(
         SignatureMetadata signature,
         IReadOnlyDictionary<string, object?> inputs,
-        IReadOnlyList<Example> demos) =>
-        _inner.Format(signature, inputs, demos);
+        IReadOnlyList<Example> demos)
+    {
+        FieldText.RefuseRecords(signature, nameof(TwoStepAdapter));
+        return _inner.Format(signature, inputs, demos);
+    }
 
     /// <inheritdoc/>
     public IReadOnlyDictionary<string, object?> Parse(SignatureMetadata signature, ChatResponse response)
@@ -65,12 +69,19 @@ public sealed class TwoStepAdapter : IAdapter
         try
         {
             using var doc = JsonDocument.Parse(jsonText);
+            if (doc.RootElement.ValueKind != JsonValueKind.Object)
+                throw new AdapterParseException(signature.SignatureType.Name, nameof(TwoStepAdapter), rawText,
+                    "extraction produced a JSON value that is not an object");
             foreach (var f in signature.Outputs)
             {
-                if (doc.RootElement.TryGetProperty(f.Name, out var prop))
-                    result[f.Name] = ConvertJson(prop, f.ClrType);
-                else
+                if (!doc.RootElement.TryGetProperty(f.Name, out var prop) || prop.ValueKind == JsonValueKind.Null)
                     result[f.Name] = null;
+                else if (FieldText.IsStructured(f.ClrType))
+                    result[f.Name] = FieldText.Parse(signature, f, prop.GetRawText(), rawText, nameof(TwoStepAdapter),
+                        static (json, type) => JsonSerializer.Deserialize(json, type, AdapterJson.Options));
+                else
+                    result[f.Name] = FieldText.Parse(signature, f, prop.GetRawText(), rawText, nameof(TwoStepAdapter),
+                        (_, type) => ConvertJson(prop, Nullable.GetUnderlyingType(type) ?? type));
             }
         }
         catch (JsonException ex)
@@ -102,6 +113,7 @@ public sealed class TwoStepAdapter : IAdapter
         if (t == typeof(int)) return el.GetInt32();
         if (t == typeof(long)) return el.GetInt64();
         if (t == typeof(double)) return el.GetDouble();
+        if (t == typeof(decimal)) return el.GetDecimal();
         if (t == typeof(bool)) return el.GetBoolean();
         return el.GetRawText();
     }

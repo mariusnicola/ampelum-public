@@ -61,6 +61,27 @@ public sealed class RetryModuleTests
     }
 
     [Fact]
+    public async Task Feedback_counts_attempts_from_one()
+    {
+        int count = 0;
+        IReadOnlyList<string>? seen = null;
+        var module = new RetryModule<string>(
+            (fb, _) =>
+            {
+                count++;
+                if (count < 3) throw new AssertionFailedException($"bad-{count}");
+                seen = fb.ToList();
+                return Task.FromResult("ok");
+            },
+            maxAttempts: 3);
+        await module.ForwardAsync(TestContext.Current.CancellationToken);
+        seen!.Count.ShouldBe(2);
+        seen[0].ShouldContain("(attempt 1)");
+        seen[1].ShouldContain("(attempt 2)");
+        seen[0].ShouldNotContain("attempt 0");
+    }
+
+    [Fact]
     public async Task NonAssert_Exception_Propagates_WithoutRetry()
     {
         int count = 0;

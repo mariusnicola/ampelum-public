@@ -1,4 +1,5 @@
 ﻿using SignalGrid.Ampelum.Exceptions;
+using SignalGrid.Ampelum.Retry;
 
 namespace SignalGrid.Ampelum.Hooks;
 
@@ -77,13 +78,7 @@ public sealed class RetryHook : IHook
         ctx.Set("retry.attempt", attempt);
         ctx.Set("retry.max_attempts", _maxAttempts);
 
-        long baseMs = (long)_baseDelay.TotalMilliseconds;
-        long maxMs = (long)_maxDelay.TotalMilliseconds;
-        long shifted = baseMs;
-        for (int i = 1; i < attempt && shifted < maxMs; i++) shifted *= 2;
-        if (shifted > maxMs) shifted = maxMs;
-        int jitter = _rng.Next(0, (int)Math.Max(1, baseMs));
-        int total = (int)Math.Min(int.MaxValue, shifted + jitter);
+        int total = (int)RetryBackoff.Delay(attempt, _baseDelay, _maxDelay, _rng).TotalMilliseconds;
         ctx.Set("retry.next_delay_ms", total);
         return default;
     }

@@ -392,12 +392,9 @@ public sealed class MiproV2<TProgram> : IOptimizer<TProgram>
 
     static string RenderExamples(IEnumerable<Example> examples)
     {
-        var lines = examples.Select(e => $"Input: {RenderFields(e.Inputs)} | Output: {RenderFields(e.Outputs)}").ToList();
+        var lines = examples.Select(e => $"Input: {Internal.FieldText.Describe(e.Inputs)} | Output: {Internal.FieldText.Describe(e.Outputs)}").ToList();
         return lines.Count == 0 ? "(none)" : string.Join('\n', lines);
     }
-
-    static string RenderFields(IReadOnlyDictionary<string, object?> fields) =>
-        string.Join(", ", fields.Select(kv => $"{kv.Key}={Convert.ToString(kv.Value, CultureInfo.InvariantCulture)}"));
 
     internal static int RandomTrials(int numTrials) => Math.Max(1, numTrials / 5);
 

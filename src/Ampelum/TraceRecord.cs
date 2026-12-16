@@ -28,4 +28,18 @@ public sealed record TraceRecord(
     UsageDetails? Usage,
     TimeSpan Duration,
     Exception? Error,
-    IReadOnlyDictionary<string, object?> Metadata);
+    IReadOnlyDictionary<string, object?> Metadata)
+{
+    /// <summary>The model id the provider reported for the reply, or <see langword="null"/> when the provider gave none, the call failed before a reply, or a hook answered it.</summary>
+    public string? ModelId { get; init; }
+
+    /// <summary>The provider's finish reason of the last reply (<see cref="ChatFinishReason.Stop"/>, <see cref="ChatFinishReason.Length"/> when the reply was cut, and so on), or <see langword="null"/> when the provider gave none, the call failed before a reply, or a hook answered it. For a streamed reply it is the last update that carried one.</summary>
+    public ChatFinishReason? FinishReason { get; init; }
+
+    /// <summary>
+    /// The provider's own reply object (the <see cref="ChatResponse.RawRepresentation"/> of the reply, or of the last streamed update
+    /// that carried usage), where some providers put the billed cost; <see langword="null"/> when there was none or no reply.
+    /// Exporters do not send it, and a sink that keeps traces keeps it in memory.
+    /// </summary>
+    public object? ProviderResponse { get; init; }
+}

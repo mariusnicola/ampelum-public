@@ -14,11 +14,24 @@ namespace SignalGrid.Ampelum;
 /// Implements <see cref="IStructuredOutputAdapter"/> so <c>Predict</c> automatically sets
 /// <c>ChatOptions.ResponseFormat</c> when using this adapter.
 /// </summary>
+/// <remarks>
+/// <para>The schema lists enum values, list item types and the properties of record fields, and allows no further
+/// properties. A property of a nested type is listed as required only when it is declared <c>required</c> or is a
+/// constructor parameter.</para>
+/// <para>Enums are written and read as names, and a number in a reply is rejected. An enum type with its own
+/// converter keeps it, unless that is the built-in string enum converter. A <c>[JsonConverter]</c> on a record
+/// property wins over both.</para>
+/// <para>Messages leave quotes, angle brackets and non-ASCII text readable, so they are not safe to paste into HTML.
+/// A reply value that does not fit its field type raises <see cref="AdapterParseException"/>.</para>
+/// </remarks>
 public sealed class JsonAdapter : IAdapter, IStructuredOutputAdapter, ITestableAdapter
 {
     readonly bool _strict;
-    static readonly ConcurrentDictionary<Type, string> _schemaCache = new();
-    static readonly ConcurrentDictionary<Type, ChatResponseFormat> _responseFormatCache = new();
+    static readonly ConcurrentDictionary<SchemaKey, (string Text, ChatResponseFormat Format)> _schemaCache = new();
+    static readonly AIJsonSchemaCreateOptions _schemaOptions = new()
+    {
+        TransformOptions = new AIJsonSchemaTransformOptions { DisallowAdditionalProperties = true },
+    };
 
     /// <summary>
     /// Initialises a new <see cref="JsonAdapter"/>.
@@ -38,23 +51,43 @@ public sealed class JsonAdapter : IAdapter, IStructuredOutputAdapter, ITestableA
         // Spec invariant Â§5.8.3: validate inputs and every demo before any serialisation.
         AdapterValidation.ValidateInputs(signature, inputs);
 
-        var schema = _schemaCache.GetOrAdd(signature.SignatureType, _ => BuildSchema(signature));
         var sb = new StringBuilder();
         if (!string.IsNullOrWhiteSpace(signature.Instructions))
             sb.AppendLine(signature.Instructions).AppendLine();
         sb.AppendLine("Respond with a single JSON object matching this schema:");
-        sb.AppendLine(schema);
+        sb.AppendLine(SchemaFor(signature).Text);
 
         var messages = new List<ChatMessage>(2 + demos.Count * 2) { new(ChatRole.System, sb.ToString()) };
         foreach (var demo in demos)
         {
             AdapterValidation.ValidateInputs(signature, demo.Inputs);
             AdapterValidation.ValidateOutputs(signature, demo.Outputs);
-            messages.Add(new ChatMessage(ChatRole.User, JsonSerializer.Serialize(demo.Inputs, JsonDefaults.Options)));
-            messages.Add(new ChatMessage(ChatRole.Assistant, JsonSerializer.Serialize(demo.Outputs, JsonDefaults.Options)));
+            messages.Add(new ChatMessage(ChatRole.User, JsonSerializer.Serialize(Named(signature.Inputs, demo.Inputs), AdapterJson.Options)));
+            messages.Add(new ChatMessage(ChatRole.Assistant, JsonSerializer.Serialize(Named(signature.Outputs, demo.Outputs), AdapterJson.Options)));
         }
-        messages.Add(new ChatMessage(ChatRole.User, JsonSerializer.Serialize(inputs, JsonDefaults.Options)));
+        messages.Add(new ChatMessage(ChatRole.User, JsonSerializer.Serialize(inputs, AdapterJson.Options)));
         return messages;
+    }
+
+    // A demo's values field by field, in their own order; keys that are no field are kept.
+    static Dictionary<string, object?> Named(IReadOnlyList<Field> fields, IReadOnlyDictionary<string, object?> values) =>
+        values.ToDictionary(
+            pair => pair.Key,
+            pair => fields.FirstOrDefault(field => field.Name == pair.Key) is { } match
+                ? FieldText.Named(match.ClrType, pair.Value)
+                : pair.Value);
+
+    // A reply with no text. When the provider cut it at the output limit (finish reason length), a thinking model has spent
+    // the whole limit before it wrote an answer: the hint says so, with the tokens used when the provider reported them.
+    static string EmptyText(ChatResponse response)
+    {
+        const string plain = "response text was null or empty";
+        if (response.FinishReason != ChatFinishReason.Length)
+            return plain;
+
+        var used = response.Usage?.OutputTokenCount is { } tokens ? $" ({tokens} output tokens)" : "";
+        return $"{plain}: the model used its whole output limit{used} before it wrote an answer (finish reason: length); " +
+               "lower its reasoning effort or raise the output token limit";
     }
 
     /// <inheritdoc/>
@@ -67,7 +100,7 @@ public sealed class JsonAdapter : IAdapter, IStructuredOutputAdapter, ITestableA
         if (string.IsNullOrEmpty(text))
             throw new AdapterParseException(
                 signature.SignatureType.Name, nameof(JsonAdapter), "",
-                "response text was null or empty");
+                EmptyText(response));
 
         ReadOnlySpan<char> jsonChars;
         if (_strict)
@@ -121,7 +154,17 @@ public sealed class JsonAdapter : IAdapter, IStructuredOutputAdapter, ITestableA
                         $"missing output field '{f.Name}' in JSON response");
 
                 var slice = jsonBytes.Slice(slots[i].start, slots[i].length);
-                outputs[f.Name] = JsonSerializer.Deserialize(slice, f.ClrType, JsonDefaults.Options);
+                try
+                {
+                    outputs[f.Name] = JsonSerializer.Deserialize(slice, f.ClrType, AdapterJson.Options);
+                }
+                // NotSupportedException: a type the serializer cannot build, such as an abstract record.
+                catch (Exception ex) when (ex is JsonException or NotSupportedException)
+                {
+                    throw new AdapterParseException(
+                        signature.SignatureType.Name, nameof(JsonAdapter), text,
+                        $"output field '{f.Name}' does not fit its type: {ex.Message}");
+                }
             }
             return outputs;
         }
@@ -209,18 +252,7 @@ public sealed class JsonAdapter : IAdapter, IStructuredOutputAdapter, ITestableA
     }
 
     /// <inheritdoc/>
-    public ChatResponseFormat BuildResponseFormat(SignatureMetadata signature) =>
-        _responseFormatCache.GetOrAdd(signature.SignatureType, _ =>
-        {
-            var schema = _schemaCache.GetOrAdd(signature.SignatureType, _ => BuildSchema(signature));
-            // JsonDocument.Parse allocates a document whose RootElement lifetime is tied to the
-            // document. ChatResponseFormat.ForJsonSchema captures the JsonElement by value
-            // (it is a struct referencing the document's internal buffer), so we must keep the
-            // document alive for the lifetime of the cached format. We intentionally do NOT
-            // dispose the document here â€” it lives for the process lifetime alongside the cache.
-            var doc = JsonDocument.Parse(schema);
-            return ChatResponseFormat.ForJsonSchema(doc.RootElement, signature.SignatureType.Name);
-        });
+    public ChatResponseFormat BuildResponseFormat(SignatureMetadata signature) => SchemaFor(signature).Format;
 
     /// <inheritdoc/>
     public ChatResponse FormatResponse(SignatureMetadata signature, IReadOnlyDictionary<string, object?> outputs)
@@ -232,16 +264,28 @@ public sealed class JsonAdapter : IAdapter, IStructuredOutputAdapter, ITestableA
                 throw new AdapterFormatException($"Missing output '{f.Name}'");
             body[ToCamel(f.Name)] = v;
         }
-        return new ChatResponse(new ChatMessage(ChatRole.Assistant, JsonSerializer.Serialize(body, JsonDefaults.Options)));
+        return new ChatResponse(new ChatMessage(ChatRole.Assistant, JsonSerializer.Serialize(body, AdapterJson.Options)));
     }
+
+    static (string Text, ChatResponseFormat Format) SchemaFor(SignatureMetadata signature) =>
+        _schemaCache.GetOrAdd(
+            new SchemaKey(signature.SignatureType, [.. signature.Outputs]),
+            static (_, s) =>
+            {
+                var text = BuildSchema(s);
+                using var document = JsonDocument.Parse(text);
+                return (text, ChatResponseFormat.ForJsonSchema(document.RootElement.Clone(), s.SignatureType.Name));
+            },
+            signature);
 
     static string BuildSchema(SignatureMetadata s)
     {
-        var props = new Dictionary<string, object>();
+        var props = new Dictionary<string, JsonElement>();
         var required = new List<string>();
         foreach (var f in s.Outputs)
         {
-            props[ToCamel(f.Name)] = new { type = JsonTypeFor(f.ClrType), description = f.Description };
+            props[ToCamel(f.Name)] = AIJsonUtilities.CreateJsonSchema(
+                f.ClrType, f.Description, serializerOptions: AdapterJson.Options, inferenceOptions: _schemaOptions);
             if (!f.IsOptional)
                 required.Add(ToCamel(f.Name));
         }
@@ -251,21 +295,29 @@ public sealed class JsonAdapter : IAdapter, IStructuredOutputAdapter, ITestableA
             properties = props,
             required,
             additionalProperties = false
-        }, JsonDefaults.Options);
-    }
-
-    static string JsonTypeFor(Type t)
-    {
-        var u = Nullable.GetUnderlyingType(t) ?? t;
-        if (u == typeof(string)) return "string";
-        if (u == typeof(bool)) return "boolean";
-        if (u == typeof(int) || u == typeof(long) || u == typeof(short)) return "integer";
-        if (u == typeof(double) || u == typeof(float)) return "number";
-        if (u.IsArray || (u.IsGenericType && typeof(System.Collections.IEnumerable).IsAssignableFrom(u))) return "array";
-        return "string";
+        }, AdapterJson.Options);
     }
 
     static string ToCamel(string name) =>
         char.ToLowerInvariant(name[0]) + name[1..];
 
+    // Everything the schema is built from. The signature type alone is not enough: ChainOfThought adds an output
+    // under the same type, and every runtime-built signature shares one type.
+    readonly struct SchemaKey(Type signature, Field[] outputs) : IEquatable<SchemaKey>
+    {
+        readonly Type _signature = signature;
+        readonly Field[] _outputs = outputs;
+
+        public bool Equals(SchemaKey other) => _signature == other._signature && _outputs.SequenceEqual(other._outputs);
+
+        public override bool Equals(object? obj) => obj is SchemaKey other && Equals(other);
+
+        public override int GetHashCode()
+        {
+            var hash = new HashCode();
+            hash.Add(_signature);
+            foreach (var output in _outputs) hash.Add(output);
+            return hash.ToHashCode();
+        }
+    }
 }

@@ -380,7 +380,7 @@ public sealed class Predict<TSig> : IModule<TSig, TSig>, Optimizers.IBoundContex
                 Usage: response.Usage,
                 Duration: forwardElapsed,
                 Error: null,
-                Metadata: (IReadOnlyDictionary<string, object?>?)metadata ?? EmptyMetadata);
+                Metadata: (IReadOnlyDictionary<string, object?>?)metadata ?? EmptyMetadata) { ModelId = response.ModelId, FinishReason = response.FinishReason, ProviderResponse = response.RawRepresentation };
 
             Diagnostics.ModuleForwardDuration.Record(
                 forwardElapsed.TotalMilliseconds,
@@ -430,7 +430,7 @@ public sealed class Predict<TSig> : IModule<TSig, TSig>, Optimizers.IBoundContex
                 messages: messages,
                 rawResponse: response?.Text ?? "",
                 usage: response?.Usage,
-                duration: forwardElapsed, error: ex);
+                duration: forwardElapsed, error: ex, modelId: response?.ModelId, finishReason: response?.FinishReason, providerResponse: response?.RawRepresentation);
             activity?.SetStatus(ActivityStatusCode.Error, ex.Message);
             // OTel semantic conventions: exception.type and exception.message tags
             // complement SetStatus so exporters can filter/group by exception type.
@@ -510,7 +510,7 @@ public sealed class Predict<TSig> : IModule<TSig, TSig>, Optimizers.IBoundContex
         var state = new StreamingParseState("", "", "", new Dictionary<string, object?>(), IsComplete: false);
         long chunkCount = 0;
         bool cacheHit = false;
-        UsageDetails? streamUsage = null;
+        UsageDetails? streamUsage = null; object? streamRaw = null; string? streamModelId = null; ChatFinishReason? streamFinish = null; // streamRaw, streamModelId, streamFinish: for the trace
         Exception? terminalError = null;
         IReadOnlyDictionary<string, object?>? outputs = null;
 
@@ -564,11 +564,9 @@ public sealed class Predict<TSig> : IModule<TSig, TSig>, Optimizers.IBoundContex
                 }
 
                 // I3: accumulate UsageDetails from UsageContent items in the chunk
-                foreach (var content in chunk.Contents)
-                {
-                    if (content is UsageContent uc)
-                        streamUsage = uc.Details;
-                }
+                foreach (var uc in chunk.Contents.OfType<UsageContent>())
+                    (streamUsage, streamRaw) = (uc.Details, chunk.RawRepresentation); // the provider object that came with the usage
+                streamModelId = chunk.ModelId ?? streamModelId; streamFinish = chunk.FinishReason ?? streamFinish;
 
                 state = streamAdapter.OnChunk(_meta, state, chunk);
 
@@ -683,7 +681,7 @@ public sealed class Predict<TSig> : IModule<TSig, TSig>, Optimizers.IBoundContex
                 Usage: streamUsage,
                 Duration: streamElapsed,
                 Error: null,
-                Metadata: successMeta);
+                Metadata: successMeta) { ModelId = streamModelId, FinishReason = streamFinish, ProviderResponse = streamRaw };
             SafeSinkWrite(resolved, logger, successTrace);
 
             // C1: final partial text â€” the finalized field values from the adapter
@@ -720,7 +718,7 @@ public sealed class Predict<TSig> : IModule<TSig, TSig>, Optimizers.IBoundContex
             Usage: null,
             Duration: streamElapsed,
             Error: terminalError,
-            Metadata: errMeta);
+            Metadata: errMeta) { ModelId = streamModelId, FinishReason = streamFinish, ProviderResponse = streamRaw };
         SafeSinkWrite(resolved, logger, errTrace);
         activity?.SetStatus(ActivityStatusCode.Error, terminalError.Message);
         activity?.SetTag("exception.type", terminalError.GetType().FullName);
@@ -830,9 +828,9 @@ public sealed class Predict<TSig> : IModule<TSig, TSig>, Optimizers.IBoundContex
 
     void WriteTrace(AmpelumContext ctx, ILogger logger, Guid id,
         IReadOnlyDictionary<string, object?> inputs, IReadOnlyDictionary<string, object?> outputs,
-        IReadOnlyList<ChatMessage> messages, string rawResponse, UsageDetails? usage, TimeSpan duration, Exception? error)
+        IReadOnlyList<ChatMessage> messages, string rawResponse, UsageDetails? usage, TimeSpan duration, Exception? error, string? modelId, ChatFinishReason? finishReason, object? providerResponse)
         => SafeSinkWrite(ctx, logger, new TraceRecord(id, ctx.SubmoduleName ?? nameof(Predict), _meta.SignatureType,
-            inputs, outputs, messages, rawResponse, usage, duration, error, EmptyMetadata));
+            inputs, outputs, messages, rawResponse, usage, duration, error, EmptyMetadata) { ModelId = modelId, FinishReason = finishReason, ProviderResponse = providerResponse });
 
     /// <summary>Explicit <see cref="IModule{TIn, TOut}"/> implementation. Delegates to the
     /// canonical <c>ForwardAsync(inputs, demos: null, ct)</c> so per-call demos resolve from

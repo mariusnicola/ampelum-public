@@ -1339,3 +1339,46 @@ SignalGrid.Ampelum.Optimizers.MiproV2<TProgram>.MetricThreshold.get -> double
 SignalGrid.Ampelum.Optimizers.BootstrapFewShotWithRandomSearch<TProgram>.BootstrapFewShotWithRandomSearch(SignalGrid.Ampelum.Optimizers.BootstrapFewShot<TProgram!>.ProgramRunner! programRunner, int numCandidates = 8, int maxBootstrappedDemos = 4, int? seed = null, System.Func<TProgram!, SignalGrid.Ampelum.Example!, SignalGrid.Ampelum.AmpelumContext!, System.Threading.CancellationToken, System.Threading.Tasks.Task<SignalGrid.Ampelum.Example!>!>? scoringRunner = null, double metricThreshold = 1) -> void
 SignalGrid.Ampelum.Optimizers.BootstrapFewShotWithRandomSearch<TProgram>.MetricThreshold.get -> double
 SignalGrid.Ampelum.DependencyInjection.AmpelumBuilder.AddBatchedAuditSink(System.Func<System.IServiceProvider!, SignalGrid.Ampelum.Audit.IAuditSink!>! innerFactory, int capacity = 1000) -> SignalGrid.Ampelum.DependencyInjection.AmpelumBuilder!
+SignalGrid.Ampelum.Streaming.ObservedStreamingChatClient
+SignalGrid.Ampelum.Streaming.ObservedStreamingChatClient.ObservedStreamingChatClient(Microsoft.Extensions.AI.IChatClient! inner, System.Func<Microsoft.Extensions.AI.ChatResponseUpdate!, System.Threading.CancellationToken, System.Threading.Tasks.ValueTask>! onUpdate) -> void
+override SignalGrid.Ampelum.Streaming.ObservedStreamingChatClient.GetResponseAsync(System.Collections.Generic.IEnumerable<Microsoft.Extensions.AI.ChatMessage!>! messages, Microsoft.Extensions.AI.ChatOptions? options = null, System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.Task<Microsoft.Extensions.AI.ChatResponse!>!
+SignalGrid.Ampelum.TraceRecord.ModelId.get -> string?
+SignalGrid.Ampelum.TraceRecord.ModelId.init -> void
+SignalGrid.Ampelum.TraceRecord.FinishReason.get -> Microsoft.Extensions.AI.ChatFinishReason?
+SignalGrid.Ampelum.TraceRecord.FinishReason.init -> void
+SignalGrid.Ampelum.TraceRecord.ProviderResponse.get -> object?
+SignalGrid.Ampelum.TraceRecord.ProviderResponse.init -> void
+SignalGrid.Ampelum.InMemoryTraceSink.InMemoryTraceSink(System.Action<SignalGrid.Ampelum.TraceRecord!>! onWrite) -> void
+SignalGrid.Ampelum.Streaming.ReplayHub<T>
+SignalGrid.Ampelum.Streaming.ReplayHub<T>.ReplayHub() -> void
+SignalGrid.Ampelum.Streaming.ReplayHub<T>.History.get -> System.Collections.Generic.IReadOnlyList<T>!
+SignalGrid.Ampelum.Streaming.ReplayHub<T>.SubscriberCount.get -> int
+SignalGrid.Ampelum.Streaming.ReplayHub<T>.Publish(System.Func<long, T>! make) -> T
+SignalGrid.Ampelum.Streaming.ReplayHub<T>.Forward(T item) -> void
+SignalGrid.Ampelum.Streaming.ReplayHub<T>.Reset() -> void
+SignalGrid.Ampelum.Streaming.ReplayHub<T>.SubscribeAsync(System.Threading.CancellationToken ct = default(System.Threading.CancellationToken)) -> System.Collections.Generic.IAsyncEnumerable<T>!
+SignalGrid.Ampelum.Retry.RetryProgress
+SignalGrid.Ampelum.Retry.RetryProgress.RetryProgress(System.Func<double>! Score, int Patience, System.Action? OnBest = null) -> void
+SignalGrid.Ampelum.Retry.RetryProgress.Score.get -> System.Func<double>!
+SignalGrid.Ampelum.Retry.RetryProgress.Score.init -> void
+SignalGrid.Ampelum.Retry.RetryProgress.Patience.get -> int
+SignalGrid.Ampelum.Retry.RetryProgress.Patience.init -> void
+SignalGrid.Ampelum.Retry.RetryProgress.OnBest.get -> System.Action?
+SignalGrid.Ampelum.Retry.RetryProgress.OnBest.init -> void
+SignalGrid.Ampelum.Retry.RetryProgressReport
+SignalGrid.Ampelum.Retry.RetryProgressReport.RetryProgressReport(int BestAttempt, double BestScore, SignalGrid.Ampelum.Retry.RetryStopReason? StopReason, int AttemptsUsed) -> void
+SignalGrid.Ampelum.Retry.RetryProgressReport.BestAttempt.get -> int
+SignalGrid.Ampelum.Retry.RetryProgressReport.BestAttempt.init -> void
+SignalGrid.Ampelum.Retry.RetryProgressReport.BestScore.get -> double
+SignalGrid.Ampelum.Retry.RetryProgressReport.BestScore.init -> void
+SignalGrid.Ampelum.Retry.RetryProgressReport.StopReason.get -> SignalGrid.Ampelum.Retry.RetryStopReason?
+SignalGrid.Ampelum.Retry.RetryProgressReport.StopReason.init -> void
+SignalGrid.Ampelum.Retry.RetryProgressReport.AttemptsUsed.get -> int
+SignalGrid.Ampelum.Retry.RetryProgressReport.AttemptsUsed.init -> void
+SignalGrid.Ampelum.Retry.RetryStopReason
+SignalGrid.Ampelum.Retry.RetryStopReason.NoProgress = 1 -> SignalGrid.Ampelum.Retry.RetryStopReason
+SignalGrid.Ampelum.Retry.RetryStopReason.Succeeded = 0 -> SignalGrid.Ampelum.Retry.RetryStopReason
+SignalGrid.Ampelum.Retry.RetryModule<TOut>.RetryModule(System.Func<System.Collections.Generic.IReadOnlyList<string!>!, System.Threading.CancellationToken, System.Threading.Tasks.Task<TOut>!>! program, SignalGrid.Ampelum.Retry.RetryProgress! progress, int? maxAttempts = null) -> void
+SignalGrid.Ampelum.Retry.RetryModule<TOut>.Progress.get -> SignalGrid.Ampelum.Retry.RetryProgressReport?
+SignalGrid.Ampelum.Retry.RetryBackoff
+static SignalGrid.Ampelum.Retry.RetryBackoff.Delay(int attempt, System.TimeSpan baseDelay, System.TimeSpan maxDelay, System.Random? rng = null) -> System.TimeSpan

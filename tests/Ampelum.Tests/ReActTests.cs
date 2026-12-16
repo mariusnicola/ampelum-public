@@ -193,6 +193,22 @@ static AmpelumContext Ctx(FakeChatClient chat, ITraceSink? sink = null) =>
     }
 
     [Fact]
+    public async Task Forward_MaxIterationsExhaustedAndFinalFailsParse_MessageKeepsParseHint()
+    {
+        var toolMsg = new ChatMessage(ChatRole.Assistant, "");
+        toolMsg.Contents.Add(new FunctionCallContent("c1", "echo",
+            new Dictionary<string, object?> { ["input"] = "x" }));
+        var chat = new FakeChatClient()
+            .EnqueueRaw(new ChatResponse(toolMsg))
+            .EnqueueText("no marker no final answer");
+        var react = new ReAct<QA>(Ctx(chat), tools: [EchoTool()], maxIterations: 1);
+        var ex = await Should.ThrowAsync<ReActIterationLimitException>(() =>
+            react.ForwardAsync(new QA { Question = "?" }, ct: TestContext.Current.CancellationToken));
+        ex.Message.ShouldContain("exhausted");
+        ex.Message.ShouldContain("Hint:");
+    }
+
+    [Fact]
     public async Task Forward_EmitsToolCallChildActivity()
     {
         var captured = new List<Activity>();
@@ -257,18 +273,22 @@ static AmpelumContext Ctx(FakeChatClient chat, ITraceSink? sink = null) =>
         recorded.Tools!.Count.ShouldBe(1);
     }
 
-    [Fact]
-    public async Task Forward_UnknownToolName_ThrowsAdapterParseException()
+    [Fact] public Task Forward_UnknownToolName_GetsAHintAndTheLoopContinues() =>
+        AssertUnknownNameGetsHint("nonexistent");
+
+    [Fact] public Task An_unknown_function_named_final_answer_gets_a_hint_and_the_loop_continues() =>
+        AssertUnknownNameGetsHint("final_answer");
+
+    static async Task AssertUnknownNameGetsHint(string name)
     {
-        var toolMsg = new ChatMessage(ChatRole.Assistant, "");
-        toolMsg.Contents.Add(new FunctionCallContent("c1", "nonexistent",
-            new Dictionary<string, object?> { ["input"] = "x" }));
-        var chat = new FakeChatClient()
-            .EnqueueRaw(new ChatResponse(toolMsg));
-        var react = new ReAct<QA>(Ctx(chat), tools: [EchoTool()]);
-        var ex = await Should.ThrowAsync<AdapterParseException>(() =>
-            react.ForwardAsync(new QA { Question = "?" }, ct: TestContext.Current.CancellationToken));
-        ex.Message.ShouldContain("nonexistent");
+        var hint = $"No tool named '{name}'. To finish, reply with plain text 'final_answer: <value>'.";
+        var chat = new FakeChatClient().EnqueueRaw(UnknownCall(name)).EnqueueText("final_answer: ok");
+        var sink = new InMemoryTraceSink();
+        var react = new ReAct<QA>(Ctx(chat, sink), tools: [EchoTool()]);
+        var pred = await react.ForwardAsync(new QA { Question = "?" }, ct: TestContext.Current.CancellationToken);
+        var calls = (IReadOnlyList<ToolCallRecord>)sink.Records[0].Metadata[TraceKeys.ToolCalls]!;
+        var result = chat.RecordedCalls[1].Messages[^1].Contents.OfType<FunctionResultContent>().Single().Result;
+        (pred.Value.Answer, calls.Count, calls[0].Error!.Message, result).ShouldBe(("ok", 1, hint, hint));
     }
 
     [Fact]
@@ -295,6 +315,8 @@ static AmpelumContext Ctx(FakeChatClient chat, ITraceSink? sink = null) =>
     }
 
     static string ThrowAndReturn() => throw new InvalidOperationException("boom");
+    static ChatResponse UnknownCall(string name) => new(new ChatMessage(ChatRole.Assistant,
+        [new FunctionCallContent("c1", name, new Dictionary<string, object?>())]));
 
     [Fact]
     public async Task Forward_IntOutput_Success()
@@ -358,6 +380,15 @@ static AmpelumContext Ctx(FakeChatClient chat, ITraceSink? sink = null) =>
         // Covers the JSON deserialization branch (non-primitive, non-string output).
         var chat = new FakeChatClient()
             .EnqueueText("final_answer: [1,2,3]");
+        var react = new ReAct<IntArrayOut>(Ctx(chat), tools: [EchoTool()]);
+        var pred = await react.ForwardAsync(new IntArrayOut { Q = "?" }, ct: TestContext.Current.CancellationToken);
+        pred.Value.Items.ShouldBe([1, 2, 3]);
+    }
+
+    [Fact]
+    public async Task A_bare_json_answer_without_the_marker_is_read_as_the_structured_output()
+    {
+        var chat = new FakeChatClient().EnqueueText("  [1,2,3]\n");
         var react = new ReAct<IntArrayOut>(Ctx(chat), tools: [EchoTool()]);
         var pred = await react.ForwardAsync(new IntArrayOut { Q = "?" }, ct: TestContext.Current.CancellationToken);
         pred.Value.Items.ShouldBe([1, 2, 3]);
@@ -567,4 +598,50 @@ static AmpelumContext Ctx(FakeChatClient chat, ITraceSink? sink = null) =>
         throwOnceSink.Records[0].Error.ShouldBeOfType<InvalidOperationException>();
     }
 
+    [Fact]
+    public async Task Forward_Uses_Instruction_Override_From_Context()
+    {
+        var chat = new FakeChatClient().EnqueueText("final_answer: hello");
+        var ctx = Ctx(chat) with
+        {
+            SubmoduleName = "ReAct",
+            InstructionOverrides = new Dictionary<string, string> { ["ReAct"] = "Override instruction." },
+        };
+        var react = new ReAct<GreetOut>(ctx, tools: []);
+
+        await react.ForwardAsync(new GreetOut { Name = "Ada" }, ct: TestContext.Current.CancellationToken);
+
+        var system = chat.RecordedCalls[0].Messages[0].Text!;
+        system.ShouldContain("Override instruction.");
+        system.ShouldNotContain("Produce a greeting.");
+    }
+
+    sealed class GreetProgram(ReAct<GreetOut> react) : SignalGrid.Ampelum.Optimizers.IComposedModule
+    {
+        public IReadOnlyDictionary<string, object> Submodules => new Dictionary<string, object> { ["Greet"] = react };
+        public object Rebind(IReadOnlyDictionary<string, object> newSubmodules) => new GreetProgram((ReAct<GreetOut>)newSubmodules["Greet"]);
+    }
+
+    [Fact]
+    public async Task WithContext_And_OptimizedProgramBind_Apply_Instruction_Override()
+    {
+        var chat = new FakeChatClient().EnqueueText("final_answer: hello");
+        var ctx = Ctx(chat);
+        var react = new ReAct<GreetOut>(ctx, tools: []);
+
+        var rebound = react.WithContext(ctx with { SubmoduleName = "other" });
+        rebound.ShouldNotBeSameAs(react);
+
+        var program = new SignalGrid.Ampelum.Optimizers.OptimizedProgram<GreetProgram>(
+            new GreetProgram(react),
+            new Dictionary<string, IReadOnlyList<Example>>(),
+            new Dictionary<string, string> { ["Greet"] = "Bound instruction." });
+        var bound = (ReAct<GreetOut>)program.Bind(ctx).Submodules["Greet"];
+
+        await bound.ForwardAsync(new GreetOut { Name = "Ada" }, ct: TestContext.Current.CancellationToken);
+
+        var system = chat.RecordedCalls[0].Messages[0].Text!;
+        system.ShouldContain("Bound instruction.");
+        system.ShouldNotContain("Produce a greeting.");
+    }
 }

@@ -19,6 +19,10 @@
     <ProjectReference Include="..\..\src\Ampelum.Testing\Ampelum.Testing.csproj" />
     <ProjectReference Include="..\..\src\Ampelum.Retrieval\Ampelum.Retrieval.csproj" />
     <ProjectReference Include="..\..\src\Ampelum.Persistence.Sqlite\Ampelum.Persistence.Sqlite.csproj" />
+    <!-- Plan 0029: the worker program the isolated PDF loader tests start as a child process; its dll lands in this output. -->
+    <ProjectReference Include="..\Ampelum.Retrieval.PdfWorker\Ampelum.Retrieval.PdfWorker.csproj">
+      <Private>true</Private>
+    </ProjectReference>
   </ItemGroup>
   <!--
     XPlat Code Coverage flake mitigation (v0.7 Task 3, fix branch 3.3b).
