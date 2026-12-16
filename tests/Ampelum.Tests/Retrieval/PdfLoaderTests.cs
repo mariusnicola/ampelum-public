@@ -1,6 +1,10 @@
 ﻿using SignalGrid.Ampelum.Retrieval.Loaders;
 using Ampelum.Tests.Retrieval.Fixtures;
 using Shouldly;
+using UglyToad.PdfPig.Content;
+using UglyToad.PdfPig.Core;
+using UglyToad.PdfPig.Fonts.Standard14Fonts;
+using UglyToad.PdfPig.Writer;
 using Xunit;
 
 namespace Ampelum.Tests.Retrieval;
@@ -20,6 +24,26 @@ public sealed class PdfLoaderTests
         docs.Count.ShouldBe(1);
         docs[0].Text.ShouldContain("Hello");
         docs[0].Metadata["page"].ShouldBe(1);
+    }
+
+    [Fact]
+    public async Task LoadAsync_KeepsLines()
+    {
+        var builder = new PdfDocumentBuilder();
+        var font = builder.AddStandard14Font(Standard14Font.Helvetica);
+        var page = builder.AddPage(PageSize.A4);
+        page.AddText("First line", 12, new PdfPoint(50, 750), font);
+        page.AddText("Second line", 12, new PdfPoint(50, 700), font);
+        using var ms = new MemoryStream(builder.Build());
+        var docs = new List<Document>();
+
+        await foreach (var d in new PdfLoader().LoadAsync(ms, new DocumentLoadContext(), TestContext.Current.CancellationToken))
+        {
+            docs.Add(d);
+        }
+
+        docs.Count.ShouldBe(1);
+        docs[0].Text.ShouldBe("First line\nSecond line");
     }
 
     [Fact]
