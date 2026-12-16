@@ -19,7 +19,6 @@
     <PackageReference Include="Lucene.Net.Analysis.Common" />
     <PackageReference Include="Lucene.Net.QueryParser" />
     <PackageReference Include="PdfPig" />
-    <PackageReference Include="AngleSharp" />
     <PackageReference Include="Markdig" />
     <PackageReference Include="SharpToken" />
   </ItemGroup>

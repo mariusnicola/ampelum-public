@@ -29,3 +29,29 @@
 [AMPELUM_V09_PREVIEW]Ampelum.Retrieval.Splitters.MarkdownAwareSplitter.Split(string! text, Ampelum.Retrieval.Splitters.SplitterContext! context) -> System.Collections.Generic.IEnumerable<Ampelum.Retrieval.Splitters.TextChunk!>!
 [AMPELUM_V09_PREVIEW]Ampelum.Context.Selection.Cl100kTokenCounter
 [AMPELUM_V09_PREVIEW]static Ampelum.Context.Selection.Cl100kTokenCounter.Count(string! text) -> int
+[AMPELUM_V09_PREVIEW]Ampelum.Retrieval.Loaders.DocxLoader
+[AMPELUM_V09_PREVIEW]Ampelum.Retrieval.Loaders.DocxLoader.DocxLoader() -> void
+[AMPELUM_V09_PREVIEW]Ampelum.Retrieval.Loaders.DocxLoader.LoadAsync(System.IO.Stream! source, Ampelum.Retrieval.Loaders.DocumentLoadContext! context, System.Threading.CancellationToken ct = default(System.Threading.CancellationToken)) -> System.Collections.Generic.IAsyncEnumerable<Ampelum.Retrieval.Loaders.Document!>!
+[AMPELUM_V09_PREVIEW]Ampelum.Retrieval.Loaders.IsolatedPdfLoader
+[AMPELUM_V09_PREVIEW]Ampelum.Retrieval.Loaders.IsolatedPdfLoader.IsolatedPdfLoader(Ampelum.Retrieval.Loaders.IsolatedPdfOptions? options = null) -> void
+[AMPELUM_V09_PREVIEW]Ampelum.Retrieval.Loaders.IsolatedPdfLoader.LoadAsync(System.IO.Stream! source, Ampelum.Retrieval.Loaders.DocumentLoadContext! context, System.Threading.CancellationToken ct = default(System.Threading.CancellationToken)) -> System.Collections.Generic.IAsyncEnumerable<Ampelum.Retrieval.Loaders.Document!>!
+[AMPELUM_V09_PREVIEW]static Ampelum.Retrieval.Loaders.IsolatedPdfLoader.RunWorkerAsync(System.IO.Stream! input, System.IO.Stream! output) -> System.Threading.Tasks.Task<int>!
+[AMPELUM_V09_PREVIEW]Ampelum.Retrieval.Loaders.IsolatedPdfOptions
+[AMPELUM_V09_PREVIEW]Ampelum.Retrieval.Loaders.IsolatedPdfOptions.<Clone>$() -> Ampelum.Retrieval.Loaders.IsolatedPdfOptions!
+[AMPELUM_V09_PREVIEW]Ampelum.Retrieval.Loaders.IsolatedPdfOptions.Equals(Ampelum.Retrieval.Loaders.IsolatedPdfOptions? other) -> bool
+[AMPELUM_V09_PREVIEW]Ampelum.Retrieval.Loaders.IsolatedPdfOptions.IsolatedPdfOptions() -> void
+[AMPELUM_V09_PREVIEW]Ampelum.Retrieval.Loaders.IsolatedPdfOptions.MaxCharacters.get -> int?
+[AMPELUM_V09_PREVIEW]Ampelum.Retrieval.Loaders.IsolatedPdfOptions.MaxCharacters.init -> void
+[AMPELUM_V09_PREVIEW]Ampelum.Retrieval.Loaders.IsolatedPdfOptions.MaxHeapBytes.get -> long
+[AMPELUM_V09_PREVIEW]Ampelum.Retrieval.Loaders.IsolatedPdfOptions.MaxHeapBytes.init -> void
+[AMPELUM_V09_PREVIEW]Ampelum.Retrieval.Loaders.IsolatedPdfOptions.TimeLimit.get -> System.TimeSpan
+[AMPELUM_V09_PREVIEW]Ampelum.Retrieval.Loaders.IsolatedPdfOptions.TimeLimit.init -> void
+[AMPELUM_V09_PREVIEW]Ampelum.Retrieval.Loaders.IsolatedPdfOptions.WorkerAssembly.get -> string!
+[AMPELUM_V09_PREVIEW]Ampelum.Retrieval.Loaders.IsolatedPdfOptions.WorkerAssembly.init -> void
+[AMPELUM_V09_PREVIEW]Ampelum.Retrieval.Loaders.IsolatedPdfOptions.WorkerCommand.get -> string!
+[AMPELUM_V09_PREVIEW]Ampelum.Retrieval.Loaders.IsolatedPdfOptions.WorkerCommand.init -> void
+[AMPELUM_V09_PREVIEW]override Ampelum.Retrieval.Loaders.IsolatedPdfOptions.Equals(object? obj) -> bool
+[AMPELUM_V09_PREVIEW]override Ampelum.Retrieval.Loaders.IsolatedPdfOptions.GetHashCode() -> int
+[AMPELUM_V09_PREVIEW]override Ampelum.Retrieval.Loaders.IsolatedPdfOptions.ToString() -> string!
+[AMPELUM_V09_PREVIEW]static Ampelum.Retrieval.Loaders.IsolatedPdfOptions.operator !=(Ampelum.Retrieval.Loaders.IsolatedPdfOptions? left, Ampelum.Retrieval.Loaders.IsolatedPdfOptions? right) -> bool
+[AMPELUM_V09_PREVIEW]static Ampelum.Retrieval.Loaders.IsolatedPdfOptions.operator ==(Ampelum.Retrieval.Loaders.IsolatedPdfOptions? left, Ampelum.Retrieval.Loaders.IsolatedPdfOptions? right) -> bool
