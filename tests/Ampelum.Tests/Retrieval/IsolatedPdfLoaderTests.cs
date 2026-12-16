@@ -92,11 +92,14 @@ public sealed class IsolatedPdfLoaderTests
         ex.Message.ShouldContain("256 MB");
     }
 
-    // The review's two files that ended the server: 100,000 nested dictionaries and a page tree 20,000 levels deep.
+    // The review's two files that ended the server. A stack of 8 MB (the Linux default) reads 100,000 nested dictionaries
+    // and a page tree 20,000 levels deep without an overflow; only the 1 MB stack of Windows ends on them. So the page tree
+    // is 100,000 levels deep (it overflows 8 MB and 16 MB too), and the nested dictionaries are tried on Windows only.
     [Fact]
     public async Task A_stack_overflow_ends_the_child_only()
     {
-        foreach (var pdf in new[] { NestedDictionaries(100000), DeepPageTree(20000) })
+        byte[][] files = OperatingSystem.IsWindows() ? [NestedDictionaries(100000), DeepPageTree(100000)] : [DeepPageTree(100000)];
+        foreach (var pdf in files)
         {
             var ex = await RefusedAsync(pdf, Defaults);
 
