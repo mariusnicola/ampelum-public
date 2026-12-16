@@ -96,6 +96,88 @@ public sealed class WorkflowToolStepHandlerTests
         result.Detail.ShouldBe("boom");
     }
 
+    private static ToolResult ToolResultFailure(bool retryable) =>
+        new("read_file", false, null, "busy", DateTimeOffset.UtcNow, TimeSpan.Zero) { Retryable = retryable };
+
+    private static IReadOnlyDictionary<string, JsonElement> Args(int amount) =>
+        new Dictionary<string, JsonElement> { ["amount"] = JsonSerializer.SerializeToElement(amount) };
+
+    private static WorkflowStepDefinition ToolStep() => new("step-1", "read_file", [], Kind: WorkflowStepKind.Tool);
+
+    [Fact]
+    public async Task HandleAsync_RetryableToolFailure_IsRetryable()
+    {
+        var handler = new WorkflowToolStepHandler(new RecordingToolDispatcher(ToolResultFailure(retryable: true)), Caller);
+
+        var result = await handler.HandleAsync(MakeContext(ToolStep()), TestContext.Current.CancellationToken);
+
+        result.Succeeded.ShouldBeFalse();
+        result.Retryable.ShouldBeTrue();
+    }
+
+    [Fact]
+    public async Task HandleAsync_PlainToolFailure_IsNotRetryable()
+    {
+        var handler = new WorkflowToolStepHandler(new RecordingToolDispatcher(ToolResultFailure(retryable: false)), Caller);
+
+        var result = await handler.HandleAsync(MakeContext(ToolStep()), TestContext.Current.CancellationToken);
+
+        result.Succeeded.ShouldBeFalse();
+        result.Retryable.ShouldBeFalse();
+    }
+
+    [Fact]
+    public async Task HandleAsync_AsyncArguments_ReachTheDispatcher()
+    {
+        var dispatcher = new RecordingToolDispatcher(ToolResultSuccess("ok"));
+        var handler = new WorkflowToolStepHandler(dispatcher, Caller) { ResolveArgsAsync = (_, _) => Task.FromResult(Args(7)) };
+
+        await handler.HandleAsync(MakeContext(ToolStep()), TestContext.Current.CancellationToken);
+
+        dispatcher.Arguments!["amount"].GetInt32().ShouldBe(7);
+    }
+
+    [Fact]
+    public async Task HandleAsync_AsyncArgumentsThrow_NeverReachesDispatcher()
+    {
+        var dispatcher = new RecordingToolDispatcher(ToolResultSuccess("ok"));
+        var handler = new WorkflowToolStepHandler(dispatcher, Caller)
+        {
+            ResolveArgsAsync = (_, _) => throw new InvalidOperationException("no arguments"),
+        };
+
+        await Should.ThrowAsync<InvalidOperationException>(() => handler.HandleAsync(MakeContext(ToolStep()), TestContext.Current.CancellationToken));
+
+        dispatcher.InvokedToolName.ShouldBeNull();
+    }
+
+    [Fact]
+    public async Task HandleAsync_AsyncArguments_WinOverSync()
+    {
+        var dispatcher = new RecordingToolDispatcher(ToolResultSuccess("ok"));
+        var handler = new WorkflowToolStepHandler(dispatcher, Caller, resolveArgs: _ => Args(1)) { ResolveArgsAsync = (_, _) => Task.FromResult(Args(2)) };
+
+        await handler.HandleAsync(MakeContext(ToolStep()), TestContext.Current.CancellationToken);
+
+        dispatcher.Arguments!["amount"].GetInt32().ShouldBe(2);
+    }
+
+    [Fact]
+    public async Task A_retried_tool_call_keeps_its_invocation_id()
+    {
+        var dispatcher = new RecordingToolDispatcher(ToolResultFailure(retryable: true), ToolResultSuccess("ok"));
+        var handler = new WorkflowToolStepHandler(dispatcher, Caller);
+        var store = new InMemoryWorkflowStateStore();
+        var workflow = new WorkflowDefinition("wf", "v1", "Retry", [ToolStep()]);
+
+        var snapshot = await new DurableWorkflowRuntime(store, new InMemoryWorkflowRuntimeAuditSink()).RunAsync(
+            new WorkflowExecutionRequest("exec-1", workflow, "tester", DateTimeOffset.UtcNow), handler.HandleAsync, TestContext.Current.CancellationToken);
+
+        snapshot.Status.ShouldBe(WorkflowExecutionStatus.Succeeded, snapshot.FailureReason);
+        dispatcher.InvocationIds.Count.ShouldBe(2);
+        dispatcher.InvocationIds.Distinct().Count().ShouldBe(1);
+    }
+
     private static ToolResult ToolResultSuccess(string output) => new("", true, output, null, DateTimeOffset.UtcNow, TimeSpan.Zero);
 
     private static DurableWorkflowNodeContext MakeContext(WorkflowStepDefinition step, WorkflowPolicyBinding? policy = null)
@@ -105,9 +187,14 @@ public sealed class WorkflowToolStepHandlerTests
         return new DurableWorkflowNodeContext(request, step, $"exec-1:{step.StepId}", 1);
     }
 
-    private sealed class RecordingToolDispatcher(ToolResult result) : IToolDispatcher
+    // Answers with each result in turn, and with the last one after that.
+    private sealed class RecordingToolDispatcher(params ToolResult[] results) : IToolDispatcher
     {
         public string? InvokedToolName { get; private set; }
+
+        public IReadOnlyDictionary<string, JsonElement>? Arguments { get; private set; }
+
+        public List<string?> InvocationIds { get; } = [];
 
         public Task<ToolResult> InvokeAsync(string toolName, IReadOnlyDictionary<string, JsonElement> args, AgentIdentity caller, CancellationToken ct = default) =>
             InvokeAsync(toolName, args, caller, context: null, ct);
@@ -115,7 +202,9 @@ public sealed class WorkflowToolStepHandlerTests
         public Task<ToolResult> InvokeAsync(string toolName, IReadOnlyDictionary<string, JsonElement> args, AgentIdentity caller, ToolInvocationContext? context, CancellationToken ct = default)
         {
             InvokedToolName = toolName;
-            return Task.FromResult(result);
+            Arguments = args;
+            InvocationIds.Add(context?.InvocationId);
+            return Task.FromResult(results[Math.Min(InvocationIds.Count, results.Length) - 1]);
         }
     }
 }

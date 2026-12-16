@@ -47,6 +47,9 @@ public sealed class WorkflowToolStepHandler
         _resolveArgs = resolveArgs ?? (_ => new Dictionary<string, JsonElement>());
     }
 
+    /// <summary>Async source of the tool arguments; when set it is used instead of <c>resolveArgs</c>. An exception it throws reaches the caller and nothing is dispatched.</summary>
+    public Func<DurableWorkflowNodeContext, CancellationToken, Task<IReadOnlyDictionary<string, JsonElement>>>? ResolveArgsAsync { get; init; }
+
     /// <summary>
     /// Evaluates <paramref name="context"/>'s step against the workflow's declared policy, then — only if
     /// allowed — dispatches it through <see cref="IToolDispatcher"/>. Only handles steps of
@@ -72,9 +75,10 @@ public sealed class WorkflowToolStepHandler
             TraceId: context.Request.ExecutionId,
             WorkflowId: context.Request.Workflow.WorkflowId,
             InvocationId: context.IdempotencyKey);
-        var result = await _dispatcher.InvokeAsync(toolName, _resolveArgs(context), _caller, invocationContext, ct).ConfigureAwait(false);
+        var args = ResolveArgsAsync is { } resolveAsync ? await resolveAsync(context, ct).ConfigureAwait(false) : _resolveArgs(context);
+        var result = await _dispatcher.InvokeAsync(toolName, args, _caller, invocationContext, ct).ConfigureAwait(false);
         return result.Success
             ? DurableWorkflowNodeResult.Success(result.Output)
-            : DurableWorkflowNodeResult.Failure(result.Error);
+            : DurableWorkflowNodeResult.Failure(result.Error, result.Retryable);
     }
 }

@@ -89,7 +89,7 @@ public sealed class ToolLoader : IToolLoader, IDisposable
             {
                 surveys.Add(new ToolSurvey
                 {
-                    Name = $"{source.SourcePrefix}/{s.Name}",
+                    Name = source.SourcePrefix.Length == 0 ? s.Name : $"{source.SourcePrefix}/{s.Name}",
                     Description = s.Description,
                     DangerTier = s.DangerTier,
                     RequiresConfirmation = s.RequiresConfirmation
@@ -162,13 +162,12 @@ public sealed class ToolLoader : IToolLoader, IDisposable
         }
 
         // Resolve the tool from sources
-        foreach (var source in _sources)
+        foreach (var source in _sources.OrderBy(s => s.SourcePrefix.Length == 0)) // a prefixed source wins; empty-prefix ones keep registration order
         {
-            // Check if this source owns the tool (prefix match)
-            if (!toolName.StartsWith($"{source.SourcePrefix}/", StringComparison.Ordinal))
+            var lead = source.SourcePrefix.Length == 0 ? "" : $"{source.SourcePrefix}/";
+            if (!toolName.StartsWith(lead, StringComparison.Ordinal))
                 continue;
-
-            var localName = toolName[(source.SourcePrefix.Length + 1)..];
+            var localName = toolName[lead.Length..];
             var manifest = await source.TryUnpackAsync(localName, ct);
             if (manifest is null)
                 continue;
