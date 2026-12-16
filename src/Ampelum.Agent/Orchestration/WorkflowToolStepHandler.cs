@@ -28,13 +28,13 @@ public sealed class WorkflowToolStepHandler
     private readonly IToolDispatcher _dispatcher;
     private readonly WorkflowPolicyGate _policyGate;
     private readonly AgentIdentity _caller;
-    private readonly Func<DurableWorkflowNodeContext, IReadOnlyDictionary<string, JsonElement>> _resolveArgs;
+    private readonly Func<DurableWorkflowNodeContext, IReadOnlyDictionary<string, JsonElement>>? _resolveArgs;
 
     /// <summary>Creates a handler dispatching every step it's given to <paramref name="dispatcher"/> as <paramref name="caller"/>.</summary>
     /// <param name="dispatcher">The tool dispatcher every allowed step is routed through.</param>
     /// <param name="caller">The identity every dispatched invocation is attributed to.</param>
     /// <param name="policyGate">The workflow-level policy gate evaluated before dispatch. Defaults to a new <see cref="WorkflowPolicyGate"/> with no external state.</param>
-    /// <param name="resolveArgs">Resolves the tool arguments for a step. Defaults to no arguments.</param>
+    /// <param name="resolveArgs">Resolves the tool arguments for a step. When neither this nor <see cref="ResolveArgsAsync"/> is set, the arguments are the step's inputs without <c>when.</c> and <c>otherwise</c>, with <c>{path}</c> parts resolved as by <see cref="WorkflowConditions.ResolveInputsAsync"/> but against the trigger and the step's direct dependencies only; a part without a value fails the step. To read other steps or records, set <see cref="ResolveArgsAsync"/> to that method.</param>
     public WorkflowToolStepHandler(
         IToolDispatcher dispatcher,
         AgentIdentity caller,
@@ -44,8 +44,12 @@ public sealed class WorkflowToolStepHandler
         _dispatcher = dispatcher ?? throw new ArgumentNullException(nameof(dispatcher));
         _caller = caller ?? throw new ArgumentNullException(nameof(caller));
         _policyGate = policyGate ?? new WorkflowPolicyGate();
-        _resolveArgs = resolveArgs ?? (_ => new Dictionary<string, JsonElement>());
+        _resolveArgs = resolveArgs;
     }
+
+    private static IReadOnlyDictionary<string, JsonElement> StepInputs(DurableWorkflowNodeContext context) =>
+        WorkflowConditions.ResolveFromDependencies(context, (context.Step.Inputs ?? new Dictionary<string, string>())
+            .Where(x => !x.Key.StartsWith(WorkflowConditions.WhenPrefix, StringComparison.Ordinal) && x.Key != WorkflowConditions.OtherwiseInput));
 
     /// <summary>Async source of the tool arguments; when set it is used instead of <c>resolveArgs</c>. An exception it throws reaches the caller and nothing is dispatched.</summary>
     public Func<DurableWorkflowNodeContext, CancellationToken, Task<IReadOnlyDictionary<string, JsonElement>>>? ResolveArgsAsync { get; init; }
@@ -75,7 +79,15 @@ public sealed class WorkflowToolStepHandler
             TraceId: context.Request.ExecutionId,
             WorkflowId: context.Request.Workflow.WorkflowId,
             InvocationId: context.IdempotencyKey);
-        var args = ResolveArgsAsync is { } resolveAsync ? await resolveAsync(context, ct).ConfigureAwait(false) : _resolveArgs(context);
+        IReadOnlyDictionary<string, JsonElement> args;
+        if (ResolveArgsAsync is { } resolveAsync) args = await resolveAsync(context, ct).ConfigureAwait(false);
+        else if (_resolveArgs is { } resolve) args = resolve(context);
+        else
+        {
+            // A missing value or an unreadable part is the workflow's mistake: the step fails and is not retried.
+            try { args = StepInputs(context); }
+            catch (FormatException ex) { return DurableWorkflowNodeResult.Failure($"Step '{step.StepId}': {ex.Message}"); }
+        }
         var result = await _dispatcher.InvokeAsync(toolName, args, _caller, invocationContext, ct).ConfigureAwait(false);
         return result.Success
             ? DurableWorkflowNodeResult.Success(result.Output)

@@ -31,7 +31,12 @@ if (fake)
 else
 {
     var config = SampleConfig.Load();
-    options = new BulkDocumentsOptions { BatchModel = config.Require("ANTHROPIC_MODEL") };
+    // The primary's model is named on each document call; the fallback overrides it with OPENROUTER_MODEL_2.
+    options = new BulkDocumentsOptions
+    {
+        BatchModel = config.Require("ANTHROPIC_MODEL"),
+        DocumentModel = config.Require("OPENROUTER_MODEL_1"),
+    };
     batch = new AnthropicBatchSubmitter(new HttpClient(), config.Require("ANTHROPIC_API_KEY"));
     var primary = config.CreateChatClient();
     // Same OpenRouter key, second model: the fallback differs by model, not by account.

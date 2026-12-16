@@ -66,7 +66,7 @@ public sealed record DurableWorkflowSignal(string Name, string? Payload, string 
 /// <param name="Signal">For a <see cref="WorkflowStepKind.WaitForSignal"/> step, the signal delivered to it, if any.</param>
 /// <param name="Observations">For an <see cref="WorkflowStepKind.Evaluate"/> step, the metric observations of its last attempt.</param>
 /// <param name="DueAt">For a <see cref="WorkflowStepKind.Timer"/> step that waits, the time it fires; null otherwise.</param>
-/// <param name="CompletionOrder">Position in which this node succeeded among all nodes of the execution, starting at 1; 0 while it has not succeeded. Compensation runs in reverse of this order. Nodes that finish in one batch are numbered in the order their outcomes are recorded, which is the order of the workflow's step list.</param>
+/// <param name="CompletionOrder">Position in which this node succeeded among all nodes of the execution, starting at 1; 0 while it has not succeeded. Compensation runs in reverse of this order. Nodes that finish in one batch are numbered in the order their outcomes are recorded, which is the order of the workflow's step list.</param> <param name="ChildExecutionId">For a step that calls a workflow, the called run of its current pass; null otherwise.</param>
 public sealed record DurableWorkflowNodeSnapshot(
     string StepId,
     DurableWorkflowNodeStatus Status,
@@ -78,7 +78,7 @@ public sealed record DurableWorkflowNodeSnapshot(
     DurableWorkflowSignal? Signal = null,
     IReadOnlyList<MetricObservation>? Observations = null,
     int CompletionOrder = 0,
-    DateTimeOffset? DueAt = null);
+    DateTimeOffset? DueAt = null, string? ChildExecutionId = null);
 
 /// <summary>A <see cref="WorkflowStepKind.Timer"/> step declares an invalid time. It names the step so the caller can fix the definition.</summary>
 public sealed class WorkflowTimerException(string stepId, string message) : ArgumentException($"Timer step '{stepId}': {message}")
@@ -221,11 +221,11 @@ public sealed record DurableWorkflowNodeContext(
     int Attempt,
     DurableWorkflowDecision? Decision = null)
 {
-    /// <summary>
-    /// Read-only snapshots of the step's direct dependencies, keyed by step id, so a step can read what they stored
-    /// (a delivered signal, a detail). For a <see cref="WorkflowStepKind.Compensate"/> step it holds the step it undoes.
-    /// </summary>
+    /// <summary>Read-only snapshots of the step's direct dependencies, keyed by step id, so a step can read what they stored
+    /// (a delivered signal, a detail). For a <see cref="WorkflowStepKind.Compensate"/> step it holds the step it undoes.</summary>
     public IReadOnlyDictionary<string, DurableWorkflowNodeSnapshot> Dependencies { get; init; } = new Dictionary<string, DurableWorkflowNodeSnapshot>();
+    /// <summary>For a loop step, the passes completed before this one (0 on the first); 0 for any other step.</summary>
+    public int LoopIteration { get; init; }
 }
 
 /// <summary>What an evaluator receives for one <see cref="WorkflowStepKind.Evaluate"/> attempt.</summary>
@@ -317,7 +317,7 @@ public sealed partial class DurableWorkflowRuntime
         // Compensate steps never run in the forward flow, so they are left out of readiness and completion checks.
         var compensateIds = request.Workflow.Steps.Where(step => step.Kind == WorkflowStepKind.Compensate).Select(step => step.StepId).ToHashSet(StringComparer.Ordinal);
         Func<DurableWorkflowSnapshot, string, Task<DurableWorkflowSnapshot>> failExecution = (current, reason) => FailExecutionAsync(request, handler, current, reason, ct);
-
+        var woken = new HashSet<string>(StringComparer.Ordinal); // called runs this pass has woken its caller for
         var snapshot = await GetOrCreateAsync(request, ct).ConfigureAwait(false);
         if (!IsTerminal(snapshot.Status))
         {
@@ -326,7 +326,7 @@ public sealed partial class DurableWorkflowRuntime
                 return await FailAsync(snapshot, $"Resumed workflow definition declares step '{missingStepId}' that is absent from the persisted checkpoint.", ct).ConfigureAwait(false);
         }
         if (recoverInFlightNodes)
-            snapshot = await RecoverInFlightNodesAsync(snapshot, ct).ConfigureAwait(false);
+            snapshot = await ResumeCallsAsync(await RecoverInFlightNodesAsync(snapshot, ct).ConfigureAwait(false), woken, ct).ConfigureAwait(false);
         while (!IsTerminal(snapshot.Status))
         {
             if (ct.IsCancellationRequested)
@@ -399,10 +399,10 @@ public sealed partial class DurableWorkflowRuntime
             if (ct.IsCancellationRequested)
                 return await CancelAsync(snapshot, "Cancellation requested.", CancellationToken.None).ConfigureAwait(false);
 
-            // Every outcome of the batch is recorded before the execution fails, so a sibling that succeeded is a
-            // completed step and its compensation runs. Within a batch, CompletionOrder follows this recording order.
+            // All outcomes are recorded before a failure, so a succeeded sibling is compensated; CompletionOrder follows this order.
             foreach (var (step, outcome, evaluation) in outcomes)
                 snapshot = await RecordOutcomeAsync(snapshot, step, outcome, evaluation, ct).ConfigureAwait(false);
+            snapshot = await WakeEndedCallsAsync(snapshot, woken, ct).ConfigureAwait(false); // a called run may have ended during the batch
             var batchCause = FailureCause(snapshot, compensateIds);
             if (batchCause is not null)
                 return await failExecution(snapshot, batchCause).ConfigureAwait(false);
@@ -465,7 +465,7 @@ public sealed partial class DurableWorkflowRuntime
                     var (evaluated, evaluation) = await EvaluateAsync(new DurableWorkflowEvaluationContext(request, step, request.Workflow.EvaluationPlan!.MetricIds, node.IdempotencyKey, node.Attempts, dependencies), ct).ConfigureAwait(false);
                     return (step, evaluated, evaluation);
                 }
-                var context = new DurableWorkflowNodeContext(request, step, node.IdempotencyKey, node.Attempts, node.Decision) { Dependencies = dependencies };
+                var context = new DurableWorkflowNodeContext(request, step, PassKey(node), node.Attempts, node.Decision) { Dependencies = dependencies, LoopIteration = node.LoopIterations };
                 return (step, await InvokeHandlerAsync(handler, context, ct).ConfigureAwait(false), null);
             }
             finally
@@ -673,7 +673,7 @@ public sealed partial class DurableWorkflowRuntime
             {
                 if (failsNow)
                     await _audit.AppendAsync(CreateAuditEvent(next, "execution.failed", null, detail), ct).ConfigureAwait(false);
-                return next;
+                return await AfterTransitionAsync(next, ct).ConfigureAwait(false);
             }
 
             snapshot = await _store.LoadAsync(executionId, ct).ConfigureAwait(false)
@@ -734,9 +734,6 @@ public sealed partial class DurableWorkflowRuntime
                 ?? throw new InvalidOperationException("Workflow checkpoint disappeared during a signal.");
         }
     }
-
-    /// <summary>The name a <see cref="WorkflowStepKind.WaitForSignal"/> step waits for and <see cref="SignalAsync"/> accepts: its <c>Inputs["signal"]</c>, or its step id when that is absent or blank.</summary>
-    public static string SignalName(WorkflowStepDefinition step) => step.Inputs is not null && step.Inputs.TryGetValue("signal", out var name) && !string.IsNullOrWhiteSpace(name) ? name : step.StepId;
 
     // Parks or settles a ready step that never reaches the handler. A lost compare-and-swap reloads and re-checks,
     // so a node settled by someone else in the meantime is left alone.
@@ -928,7 +925,7 @@ public sealed partial class DurableWorkflowRuntime
         nodes[stepId] = node with
         {
             Status = status, Detail = outcome.Detail, LoopIterations = loopIterations,
-            Decision = outcome.Waiting || loopAgain ? null : node.Decision,
+            Decision = outcome.Waiting || loopAgain ? null : node.Decision, ChildExecutionId = loopAgain ? null : node.ChildExecutionId,
             Observations = evaluation?.Observations ?? node.Observations,
         };
 
@@ -1036,7 +1033,7 @@ public sealed partial class DurableWorkflowRuntime
                     : pair.Value);
             var next = snapshot with { Nodes = nodes, Status = status, FailureReason = reason, UpdatedAt = DateTimeOffset.UtcNow, Version = snapshot.Version + 1 };
             if (await TryUpdateAndAuditAsync(snapshot, next, eventType, null, detail ?? reason, ct).ConfigureAwait(false))
-                return next;
+                return await AfterTransitionAsync(next, ct).ConfigureAwait(false);
             snapshot = await _store.LoadAsync(snapshot.Request.ExecutionId, ct).ConfigureAwait(false)
                 ?? throw new InvalidOperationException("Workflow checkpoint disappeared during terminal transition.");
             if (!retryOnLoss || IsTerminal(snapshot.Status)) return snapshot;

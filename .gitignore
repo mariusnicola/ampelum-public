@@ -33,6 +33,7 @@ tests/ConsumerSmoke.Tests/.packages-p5*/
 
 # Generated test and local DeepResearcher output.
 tools/usage-reports/*.json
+tools/ampelum-e2e-cache/
 deepresearcher-e2e*.log
 
 # Secrets and local configuration never belong in this public repository.

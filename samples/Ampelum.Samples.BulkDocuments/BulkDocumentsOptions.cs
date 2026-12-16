@@ -9,6 +9,9 @@ public sealed record BulkDocumentsOptions
     /// <summary>Model sent with the whole batch. The batch API rejects a request without one.</summary>
     public required string BatchModel { get; init; }
 
+    /// <summary>Model named on every single-document call. The cache keys on it, and the routed client reports no model, so it is required.</summary>
+    public string? DocumentModel { get; init; }
+
     public int MaxSummaryTokens { get; init; } = 256;
 
     /// <summary>Wait between two status checks of a running batch.</summary>

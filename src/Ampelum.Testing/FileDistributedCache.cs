@@ -13,6 +13,9 @@ public sealed class FileDistributedCache : IDistributedCache
 {
     private readonly string _directory;
 
+    /// <summary>Test seam: runs after the temporary file is written and before it replaces the entry.</summary>
+    internal Action? BeforeSwap { get; set; }
+
     /// <summary>
     /// Creates a file-backed cache in <paramref name="directory"/>.
     /// The directory is created if it doesn't exist.
@@ -39,25 +42,7 @@ public sealed class FileDistributedCache : IDistributedCache
             return null;
         }
 
-        CacheEntry? entry;
-        try
-        {
-            var json = await File.ReadAllTextAsync(path, token).ConfigureAwait(false);
-            entry = JsonSerializer.Deserialize<CacheEntry>(json);
-        }
-        catch
-        {
-            E2ETrace.Log($"  MISS (corrupt entry)");
-            SafeDelete(path);
-            return null;
-        }
-
-        if (entry is null)
-        {
-            E2ETrace.Log($"  MISS (null entry)");
-            SafeDelete(path);
-            return null;
-        }
+        var entry = await ReadEntryAsync(path, token).ConfigureAwait(false);
 
         // Check expiry (absolute)
         if (entry.AbsoluteExpiration is DateTimeOffset exp && exp <= DateTimeOffset.UtcNow)
@@ -114,23 +99,7 @@ public sealed class FileDistributedCache : IDistributedCache
         var path = KeyToPath(key);
         if (!File.Exists(path)) return;
 
-        CacheEntry? entry;
-        try
-        {
-            var json = await File.ReadAllTextAsync(path, token).ConfigureAwait(false);
-            entry = JsonSerializer.Deserialize<CacheEntry>(json);
-        }
-        catch
-        {
-            SafeDelete(path);
-            return;
-        }
-        if (entry is null)
-        {
-            SafeDelete(path);
-            return;
-        }
-
+        var entry = await ReadEntryAsync(path, token).ConfigureAwait(false);
         entry.LastAccessed = DateTimeOffset.UtcNow;
         await WriteEntryAsync(path, entry, token).ConfigureAwait(false);
     }
@@ -152,12 +121,44 @@ public sealed class FileDistributedCache : IDistributedCache
         return Path.Combine(_directory, safe + ".json");
     }
 
-    private static async Task WriteEntryAsync(string path, CacheEntry entry,
-        CancellationToken token)
+    // A damaged entry is an error, not a miss: it throws and names the file. It is not deleted here.
+    private static async Task<CacheEntry> ReadEntryAsync(string path, CancellationToken token)
+    {
+        var json = await File.ReadAllTextAsync(path, token).ConfigureAwait(false);
+        CacheEntry? entry;
+        try
+        {
+            entry = JsonSerializer.Deserialize<CacheEntry>(json);
+        }
+        catch (JsonException ex)
+        {
+            E2ETrace.Log($"  DAMAGED (json) {path}: {ex.Message}");
+            throw new InvalidDataException($"Cache entry '{path}' is damaged (not valid JSON).", ex);
+        }
+        if (entry is null)
+        {
+            E2ETrace.Log($"  DAMAGED (null) {path}");
+            throw new InvalidDataException($"Cache entry '{path}' is damaged (empty entry).");
+        }
+        return entry;
+    }
+
+    // Write to a temporary file, then move it over the target: a write that dies before the move leaves the old entry whole.
+    private async Task WriteEntryAsync(string path, CacheEntry entry, CancellationToken token)
     {
         var json = JsonSerializer.Serialize(entry);
-        E2ETrace.Log($"  WRITE {path} ({json.Length} chars)");
-        await File.WriteAllTextAsync(path, json, token).ConfigureAwait(false);
+        var temp = path + "." + Guid.NewGuid().ToString("N") + ".tmp";
+        E2ETrace.Log($"  WRITE {path} via {temp} ({json.Length} chars)");
+        try
+        {
+            await File.WriteAllTextAsync(temp, json, token).ConfigureAwait(false);
+            BeforeSwap?.Invoke();
+            File.Move(temp, path, overwrite: true);
+        }
+        finally
+        {
+            File.Delete(temp); // nothing left after a successful move; removes the temporary file after a failure
+        }
     }
 
     private static void SafeDelete(string path)

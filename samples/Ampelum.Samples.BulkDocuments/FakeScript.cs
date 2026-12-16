@@ -27,6 +27,7 @@ public static class FakeScript
     public static BulkDocumentsOptions FakeOptions() => new()
     {
         BatchModel = "fake-batch-model",
+        DocumentModel = "fake-document-model",
         PollInterval = TimeSpan.FromMilliseconds(1),
     };
 }
