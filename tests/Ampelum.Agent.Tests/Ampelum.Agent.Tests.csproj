@@ -30,5 +30,6 @@
     <ProjectReference Include="..\..\src\Ampelum.Agent.Contracts\Ampelum.Agent.Contracts.csproj" />
     <ProjectReference Include="..\..\src\Ampelum.Agent.Tools\Ampelum.Agent.Tools.csproj" />
     <ProjectReference Include="..\..\src\Ampelum.Agent.Synthesis\Ampelum.Agent.Synthesis.csproj" />
+    <ProjectReference Include="..\..\src\Ampelum.Agent.OpenApi\Ampelum.Agent.OpenApi.csproj" />
   </ItemGroup>
 </Project>

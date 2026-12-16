@@ -191,16 +191,21 @@ public sealed class PostgresWorkflowPersistenceTests : IAsyncDisposable
         ]);
     }
 
-    private StepKindBackend StepKindBackend() => new(
-        crash =>
-        {
-            var persistence = CreateStore();
-            if (crash is null) return (persistence, persistence);
-            var crashing = new CrashingTransactionStore(persistence, crash);
-            return (crashing, crashing);
-        },
-        (id, ct) => CreateStore().QueryAuditAsync(id, ct),
-        label => Track("postgres-" + label + Guid.NewGuid().ToString("N")));
+    private StepKindBackend StepKindBackend()
+    {
+        // Skip here, before the scenario runs: a scenario catches exceptions while it waits for its simulated crash.
+        ConnectionString();
+        return new(
+            crash =>
+            {
+                var persistence = CreateStore();
+                if (crash is null) return (persistence, persistence);
+                var crashing = new CrashingTransactionStore(persistence, crash);
+                return (crashing, crashing);
+            },
+            (id, ct) => CreateStore().QueryAuditAsync(id, ct),
+            label => Track("postgres-" + label + Guid.NewGuid().ToString("N")));
+    }
 
     [Fact]
     public async Task WaitForSignal_CrashAfterDelivery_ResumesFromPostgres() =>
@@ -248,8 +253,8 @@ public sealed class PostgresWorkflowPersistenceTests : IAsyncDisposable
 
     public async ValueTask DisposeAsync()
     {
-        if (_prefixes.Count == 0) return;
-        await using var connection = new NpgsqlConnection(ConnectionString());
+        if (_prefixes.Count == 0 || ConnectionStringOrNull() is not { } connectionString) return;
+        await using var connection = new NpgsqlConnection(connectionString);
         await connection.OpenAsync(TestContext.Current.CancellationToken);
         await using var command = new NpgsqlCommand("""
             DELETE FROM ampelum_workflow_runtime_audit WHERE execution_id LIKE ANY(@patterns);
@@ -271,11 +276,17 @@ public sealed class PostgresWorkflowPersistenceTests : IAsyncDisposable
         await command.ExecuteNonQueryAsync(TestContext.Current.CancellationToken);
     }
 
-    private static string ConnectionString()
+    private static string? ConnectionStringOrNull()
     {
         var connectionString = Environment.GetEnvironmentVariable("AMPELUM_TEST_POSTGRES");
-        if (string.IsNullOrWhiteSpace(connectionString))
-            throw new InvalidOperationException("Set AMPELUM_TEST_POSTGRES to an isolated PostgreSQL database before running Postgres workflow persistence tests.");
+        return string.IsNullOrWhiteSpace(connectionString) ? null : connectionString;
+    }
+
+    private static string ConnectionString()
+    {
+        var connectionString = ConnectionStringOrNull();
+        if (connectionString is null)
+            Assert.Skip("Set AMPELUM_TEST_POSTGRES to an isolated PostgreSQL database to run Postgres workflow persistence tests.");
         return connectionString;
     }
 

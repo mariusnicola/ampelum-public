@@ -118,6 +118,12 @@ public enum WorkflowStepKind
     /// detail holds that duration). The due time is stored on the node, so a restarted runtime resumes at the right time.
     /// </summary>
     Timer,
+    /// <summary>
+    /// Stops automation for a case a person must handle. Parks like <see cref="WaitForSignal"/> and is settled by
+    /// <c>SignalAsync</c> (signal = <c>Inputs["signal"]</c>, else the step id). <c>Inputs["reason"]</c> is required: the
+    /// sentence the person reads. <c>DurableWorkflowRuntime</c> never calls the handler for it.
+    /// </summary>
+    Escalate,
 }
 
 /// <summary>Declared maximum autonomy a workflow step or workflow may exercise without a human in the loop.</summary>

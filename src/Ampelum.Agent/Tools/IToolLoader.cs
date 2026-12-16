@@ -32,7 +32,7 @@ public interface IToolLoader
 /// Each IToolSource contributes its tools to the global IToolLoader.</summary>
 public interface IToolSource
 {
-    /// <summary>Name prefix for this source's tools — prevents naming collisions.
+    /// <summary>The prefix of this source's tool names ("prefix/name"); empty when it owns names as written.
     /// E.g., "mcp/github" or "ampelum/builtin".</summary>
     string SourcePrefix { get; }
 
