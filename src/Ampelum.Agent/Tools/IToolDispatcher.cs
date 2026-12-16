@@ -49,6 +49,9 @@ public sealed record ToolResult(
     string? ObservationTokenId = null
 )
 {
+    /// <summary>True when a failed call may be tried again with the same invocation id.</summary>
+    public bool Retryable { get; init; }
+
     /// <summary>Create a ToolResult without specifying ToolName, ExecutedAt, Duration (for tests).
     /// Uses empty toolname, current time, and zero duration.</summary>
     public ToolResult(bool success, string? output, string? error, PolicyDecision? _)

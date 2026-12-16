@@ -111,6 +111,19 @@ public enum WorkflowStepKind
     /// one, newest completion first, and then fails the execution. A successful execution ends with it skipped.
     /// </summary>
     Compensate,
+    /// <summary>
+    /// Pauses durably until a time. <c>DurableWorkflowRuntime</c> never calls the handler for it. Exactly one input
+    /// sets the time: <c>Inputs["until"]</c> (an ISO 8601 date and time), <c>Inputs["delay"]</c> (an ISO 8601 duration such
+    /// as <c>P5D</c>, counted from when the step becomes ready) or <c>Inputs["delayFrom"]</c> (the id of a dependency whose
+    /// detail holds that duration). The due time is stored on the node, so a restarted runtime resumes at the right time.
+    /// </summary>
+    Timer,
+    /// <summary>
+    /// Stops automation for a case a person must handle. Parks like <see cref="WaitForSignal"/> and is settled by
+    /// <c>SignalAsync</c> (signal = <c>Inputs["signal"]</c>, else the step id). <c>Inputs["reason"]</c> is required: the
+    /// sentence the person reads. <c>DurableWorkflowRuntime</c> never calls the handler for it.
+    /// </summary>
+    Escalate,
 }
 
 /// <summary>Declared maximum autonomy a workflow step or workflow may exercise without a human in the loop.</summary>

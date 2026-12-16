@@ -18,6 +18,13 @@ public sealed class RetryModule<TOut>
 {
     readonly Func<IReadOnlyList<string>, CancellationToken, Task<TOut>> _program;
     readonly int _maxAttempts;
+    readonly RetryProgress? _progress;
+
+    /// <summary>
+    /// State of the current or last run, updated after every attempt; readable inside the program delegate.
+    /// Null before the first attempt has finished.
+    /// </summary>
+    public RetryProgressReport? Progress { get; private set; }
 
     /// <summary>
     /// Initializes a new <see cref="RetryModule{TOut}"/>.
@@ -37,6 +44,26 @@ public sealed class RetryModule<TOut>
     }
 
     /// <summary>
+    /// Initializes a new <see cref="RetryModule{TOut}"/> that stops on lack of progress instead of a count.
+    /// </summary>
+    /// <param name="program">The delegate to invoke on each attempt. Receives accumulated feedback strings and a cancellation token.</param>
+    /// <param name="progress">Score, patience and best-draft callback. See <see cref="RetryProgress"/>.</param>
+    /// <param name="maxAttempts">Optional limit of invocations. Must be >= 1. Null means no count limit.</param>
+    /// <exception cref="ArgumentNullException">Thrown when <paramref name="program"/>, <paramref name="progress"/> or its Score is null.</exception>
+    /// <exception cref="ArgumentOutOfRangeException">Thrown when Patience or <paramref name="maxAttempts"/> is less than 1.</exception>
+    public RetryModule(
+        Func<IReadOnlyList<string>, CancellationToken, Task<TOut>> program,
+        RetryProgress progress,
+        int? maxAttempts = null)
+        : this(program, maxAttempts ?? int.MaxValue)
+    {
+        ArgumentNullException.ThrowIfNull(progress);
+        ArgumentNullException.ThrowIfNull(progress.Score);
+        if (progress.Patience < 1) throw new ArgumentOutOfRangeException(nameof(progress), "Patience must be >= 1");
+        _progress = progress;
+    }
+
+    /// <summary>
     /// Executes the wrapped program, retrying on <see cref="AssertionFailedException"/> or <see cref="SuggestionException"/>
     /// up to the configured maximum number of attempts.
     /// </summary>
@@ -48,6 +75,10 @@ public sealed class RetryModule<TOut>
     {
         var feedback = new List<string>();
         Exception? last = null;
+        var bestAttempt = -1;
+        var bestScore = double.NaN;
+        var withoutImprovement = 0;
+        Progress = null;
         for (var attempt = 0; attempt < _maxAttempts; attempt++)
         {
             using var activity = Diagnostics.Source.StartActivity("SignalGrid.Ampelum.retry.attempt");
@@ -59,20 +90,32 @@ public sealed class RetryModule<TOut>
             {
                 var result = await _program(feedback, ct).ConfigureAwait(false);
                 Diagnostics.RetrySucceededOnAttempt.Record(attempt);
+                if (_progress is not null)
+                    Progress = new RetryProgressReport(bestAttempt, bestScore, RetryStopReason.Succeeded, attempt + 1);
                 return MergeAttemptIndex(result, attempt);
             }
             catch (AssertionFailedException ex)
             {
                 activity?.SetTag("retry.reason", "assertion");
                 last = ex;
-                feedback.Add($"## Feedback from previous attempt (attempt {attempt})\n{ex.Message}");
+                feedback.Add($"## Feedback from previous attempt (attempt {attempt + 1})\n{ex.Message}");
             }
             catch (SuggestionException ex)
             {
                 activity?.SetTag("retry.reason", "suggestion");
                 last = ex;
-                feedback.Add($"## Feedback from previous attempt (attempt {attempt})\n{ex.Suggestion}");
+                feedback.Add($"## Feedback from previous attempt (attempt {attempt + 1})\n{ex.Suggestion}");
             }
+
+            if (_progress is null) continue;
+            var score = _progress.Score();
+            var improved = bestAttempt < 0 || score > bestScore;
+            if (improved) { bestAttempt = attempt; bestScore = score; withoutImprovement = 0; }
+            else withoutImprovement++;
+            var stop = withoutImprovement >= _progress.Patience;
+            Progress = new RetryProgressReport(bestAttempt, bestScore, stop ? RetryStopReason.NoProgress : null, attempt + 1);
+            if (improved) _progress.OnBest?.Invoke();
+            if (stop) break;
         }
         // All attempts exhausted â€” the last exception is assertion/suggestion.
         throw last!;

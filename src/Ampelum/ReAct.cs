@@ -17,7 +17,7 @@ namespace SignalGrid.Ampelum;
 /// One <c>ampelum.react.tool_call</c> child activity is emitted per tool invocation.
 /// </summary>
 /// <typeparam name="TSig">The signature type; must declare exactly one output field.</typeparam>
-public sealed class ReAct<TSig> where TSig : ISignature
+public sealed class ReAct<TSig> : Optimizers.IBoundContext where TSig : ISignature
 {
     const string ModuleName = "ReAct";
     const string FinalAnswerMarker = "final_answer:";
@@ -50,6 +50,29 @@ public sealed class ReAct<TSig> where TSig : ISignature
                 $"TSig '{typeof(TSig).Name}' declares {_meta.Outputs.Count} output fields.");
         _outputField = _meta.Outputs[0];
     }
+
+    /// <summary>
+    /// Returns a new <see cref="ReAct{TSig}"/> bound to <paramref name="context"/>, with the same tools and
+    /// iteration limit. The original instance is unchanged. Used by <c>OptimizedProgram.Bind</c> to inject
+    /// per-submodule contexts carrying <c>DefaultDemos</c> and <c>InstructionOverrides</c>.
+    /// </summary>
+    public ReAct<TSig> WithContext(AmpelumContext context)
+    {
+        ArgumentNullException.ThrowIfNull(context);
+        return new ReAct<TSig>(context, _tools, _maxIterations);
+    }
+
+    AmpelumContext? Optimizers.IBoundContext.BoundContext => _ctx;
+
+    // The signature metadata with its instruction replaced by InstructionOverrides[SubmoduleName] when the
+    // context carries one, the same rule Predict applies.
+    SignatureMetadata EffectiveMetadata() =>
+        _ctx.InstructionOverrides is { Count: > 0 }
+        && _ctx.SubmoduleName is { } submoduleName
+        && _ctx.InstructionOverrides.TryGetValue(submoduleName, out var overrideInstr)
+        && !string.IsNullOrWhiteSpace(overrideInstr)
+            ? _meta.WithInstructions(overrideInstr)
+            : _meta;
 
     /// <summary>
     /// v0.9a overload: initialises ReAct with a list of <see cref="IReActTool"/> typed tools.
@@ -112,7 +135,7 @@ public sealed class ReAct<TSig> where TSig : ISignature
         activity?.SetTag("SignalGrid.Ampelum.trace_id", traceId.ToString());
 
         // Build initial conversation: system + optional demos (user/assistant pairs) + current input.
-        var messages = new List<ChatMessage> { new(ChatRole.System, BuildSystem()) };
+        var messages = new List<ChatMessage> { new(ChatRole.System, BuildSystem(EffectiveMetadata())) };
         foreach (var demo in demos)
         {
             messages.Add(new ChatMessage(ChatRole.User, RenderInputs(demo.Inputs)));
@@ -139,6 +162,20 @@ public sealed class ReAct<TSig> where TSig : ISignature
         var stopwatch = Stopwatch.StartNew();
         IReadOnlyDictionary<string, object?>? outputs = null;
         Exception? terminalError = null;
+        // What the model calls of this run report, kept for the one trace record: the summed usage, the last reply's model id,
+        // and the provider's own object only when one reply made the whole run (a cost in one of several replies is not the run's cost).
+        UsageDetails? usage = null;
+        ChatResponse? lastReply = null;
+        var modelCalls = 0;
+        void Tally(ChatResponse reply)
+        {
+            modelCalls++;
+            lastReply = reply;
+            if (_ctx.Usage is not null)
+                _ctx.Usage.Record(reply.Usage, cacheHit: false);
+            if (reply.Usage is { } used)
+                (usage ??= new UsageDetails()).Add(used);
+        }
 
         try
         {
@@ -149,8 +186,7 @@ public sealed class ReAct<TSig> where TSig : ISignature
 #pragma warning disable AMPELUM_V09_PREVIEW
                 var response = await HookedLmCall.InvokeAsync(_ctx, "ReAct.Reason", messages, options, ct).ConfigureAwait(false);
 #pragma warning restore AMPELUM_V09_PREVIEW
-                if (_ctx.Usage is not null)
-                    _ctx.Usage.Record(response.Usage, cacheHit: false);
+                Tally(response);
                 var assistantMsg = response.Messages[^1];
                 messages.Add(assistantMsg);
 
@@ -167,17 +203,15 @@ public sealed class ReAct<TSig> where TSig : ISignature
                 // Dispatch all tool calls in this response.
                 foreach (var call in functionCalls)
                 {
-                    var fn = _tools.FirstOrDefault(t => t.Name == call.Name)
-                        ?? throw new AdapterParseException(
-                            _meta.SignatureType.Name, ModuleName, call.Name,
-                            $"ReAct received a tool call for unknown function '{call.Name}'.");
-
                     var toolSw = Stopwatch.StartNew();
                     using var childActivity = Diagnostics.Source.StartActivity("SignalGrid.Ampelum.react.tool_call");
                     childActivity?.SetTag("tool.name", call.Name);
                     ToolCallRecord rec;
                     try
                     {
+                        var fn = _tools.FirstOrDefault(t => t.Name == call.Name)
+                            ?? throw new InvalidOperationException(
+                                $"No tool named '{call.Name}'. To finish, reply with plain text 'final_answer: <value>'.");
                         var fnArgs = new AIFunctionArguments(
                             call.Arguments ?? new Dictionary<string, object?>());
                         var result = await fn.InvokeAsync(fnArgs, ct).ConfigureAwait(false);
@@ -225,19 +259,18 @@ public sealed class ReAct<TSig> where TSig : ISignature
 #pragma warning disable AMPELUM_V09_PREVIEW
                 var forced = await HookedLmCall.InvokeAsync(_ctx, "ReAct.ForceFinalAnswer", messages, forcedOptions, ct).ConfigureAwait(false);
 #pragma warning restore AMPELUM_V09_PREVIEW
-                if (_ctx.Usage is not null)
-                    _ctx.Usage.Record(forced.Usage, cacheHit: false);
+                Tally(forced);
                 messages.Add(forced.Messages[^1]);
                 reasoningParts.Add(forced.Text);
                 try
                 {
                     outputs = ProjectFinalAnswer(forced.Text);
                 }
-                catch (AdapterParseException)
+                catch (AdapterParseException parseEx)
                 {
                     throw new ReActIterationLimitException(
                         _maxIterations,
-                        $"ReAct<{typeof(TSig).Name}> exhausted {_maxIterations} iterations without producing a final answer.");
+                        $"ReAct<{typeof(TSig).Name}> exhausted {_maxIterations} iterations without producing a final answer. Last attempt: {parseEx.Message}");
                 }
             }
 
@@ -260,10 +293,11 @@ public sealed class ReAct<TSig> where TSig : ISignature
                 outputs,
                 messages,
                 messages[^1].Text,
-                Usage: null,
+                usage,
                 stopwatch.Elapsed,
                 Error: null,
-                metadata);
+                metadata)
+            { ModelId = lastReply?.ModelId, FinishReason = lastReply?.FinishReason, ProviderResponse = modelCalls == 1 ? lastReply?.RawRepresentation : null };
             _ctx.TraceSink.Write(trace);
             return new Prediction<TSig>(value, trace);
         }
@@ -284,10 +318,10 @@ public sealed class ReAct<TSig> where TSig : ISignature
                 outputs ?? new Dictionary<string, object?>(),
                 messages,
                 messages[^1].Text,
-                Usage: null,
+                usage,
                 stopwatch.Elapsed,
                 terminalError,
-                metadata));
+                metadata) { ModelId = lastReply?.ModelId, FinishReason = lastReply?.FinishReason, ProviderResponse = modelCalls == 1 ? lastReply?.RawRepresentation : null });
             activity?.SetStatus(ActivityStatusCode.Error, ex.Message);
             activity?.SetTag("exception.type", ex.GetType().FullName);
             activity?.SetTag("exception.message", ex.Message);
@@ -295,15 +329,15 @@ public sealed class ReAct<TSig> where TSig : ISignature
         }
     }
 
-    string BuildSystem()
+    string BuildSystem(SignatureMetadata meta)
     {
         var sb = new StringBuilder();
-        if (!string.IsNullOrWhiteSpace(_meta.Instructions))
-            sb.AppendLine(_meta.Instructions).AppendLine();
+        if (!string.IsNullOrWhiteSpace(meta.Instructions))
+            sb.AppendLine(meta.Instructions).AppendLine();
         sb.AppendLine("Input fields:");
-        foreach (var f in _meta.Inputs)  sb.AppendLine($"- {f.Name} ({f.Description})");
+        foreach (var f in meta.Inputs)  sb.AppendLine($"- {f.Name} ({f.Description})");
         sb.AppendLine("Output fields:");
-        foreach (var f in _meta.Outputs) sb.AppendLine($"- {f.Name} ({f.Description})");
+        foreach (var f in meta.Outputs) sb.AppendLine($"- {f.Name} ({f.Description})");
         sb.AppendLine("Tools:");
         foreach (var t in _tools)
             sb.AppendLine($"- {t.Name}: {t.Description}");
@@ -316,7 +350,7 @@ public sealed class ReAct<TSig> where TSig : ISignature
     {
         var sb = new StringBuilder();
         foreach (var kv in inputs)
-            sb.Append(kv.Key).Append(": ").AppendLine(Convert.ToString(kv.Value, CultureInfo.InvariantCulture));
+            sb.Append(kv.Key).Append(": ").AppendLine(FieldText.Show(kv.Value));
         return sb.ToString().TrimEnd();
     }
 
@@ -324,7 +358,7 @@ public sealed class ReAct<TSig> where TSig : ISignature
     {
         // Demos for ReAct are rendered in final_answer form.
         var value = outs.Values.FirstOrDefault();
-        return $"final_answer: {Convert.ToString(value, CultureInfo.InvariantCulture)}";
+        return $"final_answer: {FieldText.Show(value)}";
     }
 
     IReadOnlyDictionary<string, object?> ProjectInputs(TSig inputs)
@@ -337,18 +371,19 @@ public sealed class ReAct<TSig> where TSig : ISignature
 
     /// <summary>
     /// Parses the LM text for a <c>final_answer:</c> marker and converts the extracted value
-    /// to the declared output field's CLR type. Throws <see cref="AdapterParseException"/> when
-    /// the marker is absent or the value cannot be converted.
+    /// to the declared output field's CLR type; without the marker a structured (non-string, non-primitive)
+    /// output reads the whole trimmed text as its value. Throws <see cref="AdapterParseException"/> when
+    /// the marker is absent for a string or primitive output, or the value cannot be converted.
     /// </summary>
     IReadOnlyDictionary<string, object?> ProjectFinalAnswer(string text)
     {
+        var targetType = _outputField.ClrType;
         var idx = text.IndexOf(FinalAnswerMarker, StringComparison.OrdinalIgnoreCase);
-        if (idx < 0)
+        if (idx < 0 && (targetType == typeof(string) || targetType.IsPrimitive))
             throw new AdapterParseException(
                 _meta.SignatureType.Name, ModuleName, text,
                 $"response did not contain 'final_answer:' marker");
-        var raw = text[(idx + FinalAnswerMarker.Length)..].Trim();
-        var targetType = _outputField.ClrType;
+        var raw = (idx < 0 ? text : text[(idx + FinalAnswerMarker.Length)..]).Trim();
         object? value;
         if (targetType == typeof(string))
         {
@@ -365,7 +400,7 @@ public sealed class ReAct<TSig> where TSig : ISignature
         }
         else
         {
-            try { value = JsonSerializer.Deserialize(raw, targetType, JsonDefaults.Options); }
+            try { value = FieldText.Read(raw, targetType); }
             catch (JsonException ex)
             {
                 throw new AdapterParseException(

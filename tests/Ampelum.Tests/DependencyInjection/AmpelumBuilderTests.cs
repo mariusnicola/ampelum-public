@@ -65,6 +65,25 @@ public sealed class AmpelumBuilderTests
     }
 
     [Fact]
+    public void UseTraceSink_InMemoryTraceSink_IsBuiltWithTheDefaultConstructor_AndStoresWrites()
+    {
+        // InMemoryTraceSink has a second constructor that takes a listener. DI must not pick it
+        // (Action<TraceRecord> is not registered): a built sink accepts a write and keeps it.
+        var services = new ServiceCollection();
+        services.AddSingleton<ILoggerFactory>(NullLoggerFactory.Instance);
+        services.AddSingleton<IChatClient, Stub>();
+        services.AddAmpelum().UseTraceSink<InMemoryTraceSink>();
+        using var sp = services.BuildServiceProvider();
+        using var scope = sp.CreateScope();
+        var sink = scope.ServiceProvider.GetRequiredService<AmpelumContext>().TraceSink.ShouldBeOfType<InMemoryTraceSink>();
+        sink.Write(new TraceRecord(Guid.NewGuid(), "m", typeof(object),
+            new Dictionary<string, object?>(), new Dictionary<string, object?>(),
+            Array.Empty<ChatMessage>(), "", null, TimeSpan.Zero, null,
+            new Dictionary<string, object?>()));
+        sink.Records.Count.ShouldBe(1);
+    }
+
+    [Fact]
     public void AddDSPy_DefaultAdapterIsChatAdapter()
     {
         var services = new ServiceCollection();

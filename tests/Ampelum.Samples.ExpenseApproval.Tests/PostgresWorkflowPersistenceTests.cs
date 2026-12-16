@@ -11,9 +11,17 @@ public sealed class PostgresWorkflowPersistenceTests : IAsyncDisposable
 {
     const string ConnectionVariable = "AMPELUM_TEST_POSTGRES";
 
-    readonly string _connection = Environment.GetEnvironmentVariable(ConnectionVariable) is { Length: > 0 } value && !string.IsNullOrWhiteSpace(value)
-        ? value
-        : throw new InvalidOperationException($"{ConnectionVariable} is empty. Set it to the connection string of an isolated PostgreSQL database.");
+    readonly string? _configured = Environment.GetEnvironmentVariable(ConnectionVariable) is { } value && !string.IsNullOrWhiteSpace(value) ? value : null;
+
+    string _connection
+    {
+        get
+        {
+            if (_configured is null)
+                Assert.Skip($"{ConnectionVariable} is not set. Set it to the connection string of an isolated PostgreSQL database to run these tests.");
+            return _configured;
+        }
+    }
 
     readonly List<string> _executionIds = [];
     readonly InMemoryExpenseLedger _ledger = new();
@@ -121,13 +129,14 @@ public sealed class PostgresWorkflowPersistenceTests : IAsyncDisposable
     [Fact]
     public async Task RunAsync_FakePostgres_RowsReachPostgresNotSqliteAndAreGoneAfterTheRun()
     {
+        var connection = _connection; // skips the test here when the variable is unset; ExpenseRun would wrap the skip
         var directory = Path.Combine(Path.GetTempPath(), "ampelum-expense-tests", Guid.NewGuid().ToString("N"));
         Directory.CreateDirectory(directory);
         var sqlitePath = Path.Combine(directory, "workflows.db");
         IReadOnlyList<string> ids = [];
         try
         {
-            var outcome = await ExpenseRun.RunAsync(["--fake", "--postgres"], directory, _ => { }, _ => _connection, async created =>
+            var outcome = await ExpenseRun.RunAsync(["--fake", "--postgres"], directory, _ => { }, _ => connection, async created =>
             {
                 ids = created;
                 _executionIds.AddRange(created);
@@ -176,7 +185,8 @@ public sealed class PostgresWorkflowPersistenceTests : IAsyncDisposable
 
     public async ValueTask DisposeAsync()
     {
-        var store = ExpenseStore.Postgres(_connection);
+        if (_configured is null) return;
+        var store = ExpenseStore.Postgres(_configured);
         foreach (var id in _executionIds)
             await store.DeleteExecutionAsync(id);
     }

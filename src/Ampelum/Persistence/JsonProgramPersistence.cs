@@ -12,8 +12,9 @@ public sealed class JsonProgramPersistence : IProgramPersistence
 {
     const int SupportedVersion = 1;
 
+    // Enums are saved by name, as the adapters write them, so a reloaded demo reads the same in a prompt.
     static readonly JsonSerializerOptions s_opts =
-        new(JsonSerializerDefaults.Web) { WriteIndented = true };
+        new(JsonSerializerDefaults.Web) { WriteIndented = true, Converters = { Internal.AdapterJson.EnumNames } };
 
     /// <inheritdoc />
     public async Task SaveAsync<TProgram>(
@@ -185,10 +186,14 @@ public sealed class JsonProgramPersistence : IProgramPersistence
     internal static object? UnboxJsonElement(JsonElement je) => je.ValueKind switch
     {
         JsonValueKind.String => je.GetString(),
-        JsonValueKind.Number => je.TryGetInt64(out var i) ? i : je.GetDouble(),
+        // The cast keeps a whole number a long: without it both sides of ?: become double.
+        JsonValueKind.Number => je.TryGetInt64(out var i) ? (object)i : je.GetDouble(),
         JsonValueKind.True => true,
         JsonValueKind.False => false,
         JsonValueKind.Null => null,
+        // A list reloads as a list and an object stays JSON, so both are written back as they were saved.
+        JsonValueKind.Array => je.EnumerateArray().Select(UnboxJsonElement).ToList(),
+        JsonValueKind.Object => je.Clone(),
         _ => je.GetRawText(),
     };
 

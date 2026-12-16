@@ -1,10 +1,11 @@
 ﻿using System.Diagnostics.CodeAnalysis;
 using System.Runtime.CompilerServices;
 using UglyToad.PdfPig;
+using UglyToad.PdfPig.DocumentLayoutAnalysis.TextExtractor;
 
 namespace SignalGrid.Ampelum.Retrieval.Loaders;
 
-/// <summary>Loads a PDF stream into one <see cref="Document"/> per page using PdfPig (Apache-2.0).</summary>
+/// <summary>Loads a PDF stream into one <see cref="Document"/> per page, with the lines in content order, using PdfPig (Apache-2.0).</summary>
 [Experimental("AMPELUM_V09_PREVIEW")]
 public sealed class PdfLoader : IDocumentLoader
 {
@@ -40,13 +41,7 @@ public sealed class PdfLoader : IDocumentLoader
             {
                 pageNum++;
                 ct.ThrowIfCancellationRequested();
-                var meta = new Dictionary<string, object?> { ["page"] = pageNum };
-                if (context.SourceUri is { } uri)
-                {
-                    meta["source"] = uri;
-                }
-                var id = context.SourceUri is null ? $"page={pageNum}" : $"{context.SourceUri}#page={pageNum}";
-                yield return new Document(id, page.Text, meta);
+                yield return PageDocument(context, pageNum, ContentOrderTextExtractor.GetText(page).ReplaceLineEndings("\n"));
                 await Task.Yield();
             }
         }
@@ -54,5 +49,20 @@ public sealed class PdfLoader : IDocumentLoader
         {
             doc.Dispose();
         }
+    }
+
+    /// <summary>Builds the document of one PDF page: the id is <c>{SourceUri}#page={page}</c> (or <c>page={page}</c> without a source uri) and the metadata holds <c>page</c> and, when there is a source uri, <c>source</c>. Shared by <see cref="PdfLoader"/> and <see cref="IsolatedPdfLoader"/> so both give the same documents for the same file.</summary>
+    /// <param name="context">The load context; its <see cref="DocumentLoadContext.SourceUri"/> sets the id and the <c>source</c> metadata.</param>
+    /// <param name="page">The page number, counted from 1.</param>
+    /// <param name="text">The text of the page.</param>
+    internal static Document PageDocument(DocumentLoadContext context, int page, string text)
+    {
+        var meta = new Dictionary<string, object?> { ["page"] = page };
+        if (context.SourceUri is { } uri)
+        {
+            meta["source"] = uri;
+        }
+
+        return new Document(context.SourceUri is null ? $"page={page}" : $"{context.SourceUri}#page={page}", text, meta);
     }
 }

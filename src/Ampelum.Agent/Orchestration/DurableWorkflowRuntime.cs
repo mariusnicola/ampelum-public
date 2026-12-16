@@ -65,6 +65,7 @@ public sealed record DurableWorkflowSignal(string Name, string? Payload, string 
 /// <param name="Decision">The latest decision delivered for this node, if any.</param>
 /// <param name="Signal">For a <see cref="WorkflowStepKind.WaitForSignal"/> step, the signal delivered to it, if any.</param>
 /// <param name="Observations">For an <see cref="WorkflowStepKind.Evaluate"/> step, the metric observations of its last attempt.</param>
+/// <param name="DueAt">For a <see cref="WorkflowStepKind.Timer"/> step that waits, the time it fires; null otherwise.</param>
 /// <param name="CompletionOrder">Position in which this node succeeded among all nodes of the execution, starting at 1; 0 while it has not succeeded. Compensation runs in reverse of this order. Nodes that finish in one batch are numbered in the order their outcomes are recorded, which is the order of the workflow's step list.</param>
 public sealed record DurableWorkflowNodeSnapshot(
     string StepId,
@@ -76,7 +77,15 @@ public sealed record DurableWorkflowNodeSnapshot(
     DurableWorkflowDecision? Decision = null,
     DurableWorkflowSignal? Signal = null,
     IReadOnlyList<MetricObservation>? Observations = null,
-    int CompletionOrder = 0);
+    int CompletionOrder = 0,
+    DateTimeOffset? DueAt = null);
+
+/// <summary>A <see cref="WorkflowStepKind.Timer"/> step declares an invalid time. It names the step so the caller can fix the definition.</summary>
+public sealed class WorkflowTimerException(string stepId, string message) : ArgumentException($"Timer step '{stepId}': {message}")
+{
+    /// <summary>The timer step.</summary>
+    public string StepId { get; } = stepId;
+}
 
 /// <summary>Persisted durable execution checkpoint.</summary>
 /// <param name="Request">The execution request this checkpoint tracks.</param>
@@ -245,13 +254,14 @@ public interface IDurableWorkflowEvaluator
 /// Generic durable runtime for declarative workflow definitions. Completed node keys are never re-executed;
 /// handlers receive a stable key so an interrupted in-flight call can be safely deduplicated by its side-effect boundary.
 /// </summary>
-public sealed class DurableWorkflowRuntime
+public sealed partial class DurableWorkflowRuntime
 {
     readonly IWorkflowStateStore _store;
     readonly IWorkflowRuntimeAuditSink _audit;
     readonly int _maxAttempts;
     readonly int _maxConcurrency;
     readonly IDurableWorkflowEvaluator? _evaluator;
+    readonly TimeProvider _clock;
     long _sequence;
 
     /// <summary>Creates a durable workflow runtime.</summary>
@@ -270,8 +280,10 @@ public sealed class DurableWorkflowRuntime
     /// Observes the metrics of the workflow's evaluation plan for <see cref="WorkflowStepKind.Evaluate"/> steps.
     /// A workflow with such a step is rejected when this is null.
     /// </param>
-    public DurableWorkflowRuntime(IWorkflowStateStore store, IWorkflowRuntimeAuditSink audit, int maxAttempts = 3, int maxConcurrency = 8, IDurableWorkflowEvaluator? evaluator = null)
+    /// <param name="timeProvider">Clock for <see cref="WorkflowStepKind.Timer"/> steps. Defaults to <see cref="TimeProvider.System"/>; tests pass a manual one.</param>
+    public DurableWorkflowRuntime(IWorkflowStateStore store, IWorkflowRuntimeAuditSink audit, int maxAttempts = 3, int maxConcurrency = 8, IDurableWorkflowEvaluator? evaluator = null, TimeProvider? timeProvider = null)
     {
+        _clock = timeProvider ?? TimeProvider.System;
         _store = store ?? throw new ArgumentNullException(nameof(store));
         _audit = audit ?? throw new ArgumentNullException(nameof(audit));
         if (maxAttempts < 1) throw new ArgumentOutOfRangeException(nameof(maxAttempts));
@@ -301,7 +313,7 @@ public sealed class DurableWorkflowRuntime
     {
         ArgumentNullException.ThrowIfNull(request);
         ArgumentNullException.ThrowIfNull(handler);
-        ValidateDefinition(request.Workflow);
+        ValidateDefinition(request.Workflow, _evaluator);
         // Compensate steps never run in the forward flow, so they are left out of readiness and completion checks.
         var compensateIds = request.Workflow.Steps.Where(step => step.Kind == WorkflowStepKind.Compensate).Select(step => step.StepId).ToHashSet(StringComparer.Ordinal);
         Func<DurableWorkflowSnapshot, string, Task<DurableWorkflowSnapshot>> failExecution = (current, reason) => FailExecutionAsync(request, handler, current, reason, ct);
@@ -339,6 +351,13 @@ public sealed class DurableWorkflowRuntime
                     return await failExecution(snapshot, failedCause).ConfigureAwait(false);
                 if (snapshot.Nodes.Values.Any(node => node.Status == DurableWorkflowNodeStatus.Running))
                     return snapshot;
+                var dueTimers = snapshot.Nodes.Values.Where(node => node.Status == DurableWorkflowNodeStatus.Waiting && node.DueAt <= _clock.GetUtcNow()).Select(node => node.StepId).ToList();
+                if (dueTimers.Count > 0)
+                {
+                    foreach (var timerId in dueTimers)
+                        snapshot = await FireTimerAsync(snapshot, timerId, ct).ConfigureAwait(false);
+                    continue;
+                }
                 if (snapshot.Nodes.Values.Any(node => node.Status == DurableWorkflowNodeStatus.Waiting))
                 {
                     if (snapshot.Status != WorkflowExecutionStatus.AwaitingConfirmation)
@@ -354,9 +373,9 @@ public sealed class DurableWorkflowRuntime
                 continue;
             }
 
-            // Approval, WaitForSignal and EmitEvent steps never reach the handler: the runtime parks or settles
+            // Approval, WaitForSignal, Escalate, EmitEvent and Timer steps never reach the handler: the runtime parks or settles
             // them itself, then re-scans readiness.
-            var nativeSteps = readySteps.Where(step => step.Kind is WorkflowStepKind.Approval or WorkflowStepKind.WaitForSignal or WorkflowStepKind.EmitEvent).ToList();
+            var nativeSteps = readySteps.Where(step => step.Kind is WorkflowStepKind.Approval or WorkflowStepKind.WaitForSignal or WorkflowStepKind.Escalate or WorkflowStepKind.EmitEvent or WorkflowStepKind.Timer).ToList();
             if (nativeSteps.Count > 0)
             {
                 foreach (var nativeStep in nativeSteps)
@@ -387,6 +406,7 @@ public sealed class DurableWorkflowRuntime
             var batchCause = FailureCause(snapshot, compensateIds);
             if (batchCause is not null)
                 return await failExecution(snapshot, batchCause).ConfigureAwait(false);
+            await WaitBeforeRetryAsync(snapshot, outcomes.Select(entry => (entry.Step, entry.Outcome)), ct).ConfigureAwait(false);
         }
 
         return snapshot;
@@ -689,11 +709,11 @@ public sealed class DurableWorkflowRuntime
             if (IsTerminal(snapshot.Status))
                 throw new InvalidOperationException($"Execution '{executionId}' is already {snapshot.Status}.");
             var targets = snapshot.Request.Workflow.Steps
-                .Where(step => step.Kind == WorkflowStepKind.WaitForSignal && SignalName(step) == signalName
+                .Where(step => step.Kind is WorkflowStepKind.WaitForSignal or WorkflowStepKind.Escalate && SignalName(step) == signalName
                     && snapshot.Nodes[step.StepId] is { Status: DurableWorkflowNodeStatus.Waiting or DurableWorkflowNodeStatus.Pending, Signal: null })
                 .ToList();
             if (targets.Count == 0)
-                throw new InvalidOperationException($"Execution '{executionId}' has no pending or waiting WaitForSignal step that accepts signal '{signalName}'.");
+                throw new InvalidOperationException($"Execution '{executionId}' has no pending or waiting WaitForSignal or Escalate step that accepts signal '{signalName}'.");
 
             var signal = new DurableWorkflowSignal(signalName, payload, sentBy);
             var nodes = snapshot.Nodes.ToDictionary(pair => pair.Key, pair => pair.Value);
@@ -715,8 +735,8 @@ public sealed class DurableWorkflowRuntime
         }
     }
 
-    static string SignalName(WorkflowStepDefinition step) =>
-        step.Inputs is not null && step.Inputs.TryGetValue("signal", out var name) && !string.IsNullOrWhiteSpace(name) ? name : step.StepId;
+    /// <summary>The name a <see cref="WorkflowStepKind.WaitForSignal"/> step waits for and <see cref="SignalAsync"/> accepts: its <c>Inputs["signal"]</c>, or its step id when that is absent or blank.</summary>
+    public static string SignalName(WorkflowStepDefinition step) => step.Inputs is not null && step.Inputs.TryGetValue("signal", out var name) && !string.IsNullOrWhiteSpace(name) ? name : step.StepId;
 
     // Parks or settles a ready step that never reaches the handler. A lost compare-and-swap reloads and re-checks,
     // so a node settled by someone else in the meantime is left alone.
@@ -726,9 +746,11 @@ public sealed class DurableWorkflowRuntime
         {
             case WorkflowStepKind.Approval:
                 return ParkAsync(snapshot, step, $"Step '{step.StepId}' awaits approval.", ct);
-            case WorkflowStepKind.WaitForSignal:
+            case WorkflowStepKind.WaitForSignal or WorkflowStepKind.Escalate:
                 // A signal that arrived early is handled by ParkAsync, which settles the step instead of parking it.
                 return ParkAsync(snapshot, step, $"Step '{step.StepId}' awaits signal '{SignalName(step)}'.", ct);
+            case WorkflowStepKind.Timer:
+                return TimerAsync(snapshot, step, ct);
             default:
                 // The settling swap writes the event itself, so it exists exactly once, also across a crash and resume.
                 var detail = step.Inputs!.GetValueOrDefault("detail");
@@ -817,6 +839,7 @@ public sealed class DurableWorkflowRuntime
                 if (outcome is null || ct.IsCancellationRequested)
                     return await CancelAsync(snapshot, "Cancellation requested.", CancellationToken.None).ConfigureAwait(false);
                 snapshot = await RecordOutcomeAsync(snapshot, compensation, outcome, null, ct).ConfigureAwait(false);
+                await WaitBeforeRetryAsync(snapshot, [(compensation, outcome)], ct).ConfigureAwait(false);
             }
         }
 
@@ -968,14 +991,14 @@ public sealed class DurableWorkflowRuntime
                 if (nodes[candidate.StepId].Status != DurableWorkflowNodeStatus.Pending) continue;
                 // A Join step reconverges its declared dependencies rather than requiring all of them: it is
                 // only unreachable (and therefore cascade-skipped) when EVERY one of its dependencies is
-                // skipped. A Sequential/Tool/etc. step, by contrast, is cascade-skipped as soon as ANY one of
+                // skipped, by this branch or an earlier one. Any other step is cascade-skipped as soon as ANY one of
                 // its dependencies is skipped, since it has no reconvergence semantics of its own. Getting
                 // this wrong for Join specifically was a real bug: with the `Any` rule applied uniformly, a
                 // Join depending on a Branch's unselected target would itself be skip-cascaded before it ever
                 // got a chance to run -- the whole execution would then report Succeeded without the Join (or
                 // anything downstream of it) ever executing.
                 var cascadeSkip = candidate.Kind == WorkflowStepKind.Join
-                    ? candidate.DependsOn.Count > 0 && candidate.DependsOn.All(skipped.Contains)
+                    ? candidate.DependsOn.Count > 0 && candidate.DependsOn.All(id => skipped.Contains(id) || (nodes.TryGetValue(id, out var node) && node.Status == DurableWorkflowNodeStatus.Skipped))
                     : candidate.DependsOn.Any(skipped.Contains);
                 if (cascadeSkip)
                 {
@@ -1079,60 +1102,4 @@ public sealed class DurableWorkflowRuntime
     }
 
     static bool IsTerminal(WorkflowExecutionStatus status) => status is WorkflowExecutionStatus.Succeeded or WorkflowExecutionStatus.Failed or WorkflowExecutionStatus.Cancelled;
-
-    void ValidateDefinition(WorkflowDefinition definition)
-    {
-        ArgumentNullException.ThrowIfNull(definition);
-        if (definition.Steps.Count == 0) throw new ArgumentException("Workflow must contain at least one step.", nameof(definition));
-        var ids = new HashSet<string>(StringComparer.Ordinal);
-        foreach (var step in definition.Steps)
-        {
-            if (string.IsNullOrWhiteSpace(step.StepId) || !ids.Add(step.StepId)) throw new ArgumentException("Workflow step identifiers must be unique and non-empty.", nameof(definition));
-        }
-        foreach (var step in definition.Steps)
-        {
-            if (!Enum.IsDefined(step.Kind))
-                throw new ArgumentException($"Step '{step.StepId}' declares an unknown step kind '{step.Kind}'.", nameof(definition));
-
-            // A kind whose run needs something the definition or the runtime does not supply must fail loud here
-            // rather than park forever or fail at its first attempt.
-            if (step.Kind == WorkflowStepKind.Evaluate)
-            {
-                if (definition.EvaluationPlan is not { Enabled: true })
-                    throw new ArgumentException($"Evaluate step '{step.StepId}' needs a workflow EvaluationPlan that is enabled.", nameof(definition));
-                if (_evaluator is null)
-                    throw new ArgumentException($"Evaluate step '{step.StepId}' needs an evaluator, and this runtime has none.", nameof(definition));
-            }
-
-            if (step.Kind == WorkflowStepKind.EmitEvent && (step.Inputs is null || !step.Inputs.TryGetValue("event", out var eventName) || string.IsNullOrWhiteSpace(eventName)))
-                throw new ArgumentException($"EmitEvent step '{step.StepId}' must declare a non-blank 'event' input.", nameof(definition));
-
-            if (step.CompensationStepId is { } compensationId)
-            {
-                var target = definition.Steps.FirstOrDefault(candidate => candidate.StepId == compensationId);
-                if (target is null)
-                    throw new ArgumentException($"Step '{step.StepId}' names compensation step '{compensationId}', which does not exist.", nameof(definition));
-                if (target.Kind != WorkflowStepKind.Compensate)
-                    throw new ArgumentException($"Step '{step.StepId}' names compensation step '{compensationId}', which is of kind '{target.Kind}', not Compensate.", nameof(definition));
-            }
-
-            if (step.Kind == WorkflowStepKind.Compensate && !definition.Steps.Any(candidate => candidate.CompensationStepId == step.StepId))
-                throw new ArgumentException($"Compensate step '{step.StepId}' is not named by any step's CompensationStepId.", nameof(definition));
-
-            foreach (var dependency in step.DependsOn)
-                if (!ids.Contains(dependency)) throw new ArgumentException($"Step '{step.StepId}' depends on unknown step '{dependency}'.", nameof(definition));
-
-            if (step.Kind == WorkflowStepKind.Branch)
-            {
-                if (step.BranchTargets is null || step.BranchTargets.Count == 0)
-                    throw new ArgumentException($"Branch step '{step.StepId}' must declare at least one branch target.", nameof(definition));
-                foreach (var target in step.BranchTargets)
-                    if (!ids.Contains(target))
-                        throw new ArgumentException($"Branch step '{step.StepId}' targets unknown step '{target}'.", nameof(definition));
-            }
-
-            if (step.Kind == WorkflowStepKind.Loop && step.MaxIterations is not (> 0))
-                throw new ArgumentException($"Loop step '{step.StepId}' must declare a positive MaxIterations bound.", nameof(definition));
-        }
-    }
 }

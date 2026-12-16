@@ -23,6 +23,9 @@ public sealed partial class HookBypassTests
         ["src/Ampelum/RateLimiting/RateLimitedChatClient.cs"] = 2,
         ["src/Ampelum/Resilience/CircuitBreakerChatClient.cs"] = 2,
         ["src/Ampelum/Routing/RoutedChatClient.cs"] = 2,
+        ["src/Ampelum/Streaming/ObservedStreamingChatClient.cs"] = 1,
+        // CountingChatClient forwards; Predict above it runs the hooks.
+        ["src/Ampelum.Agent.Synthesis/DocumentWorkflowDiscovery.cs"] = 2,
         // Fallback when no ambient context exists, so there is no hook pipeline to run; with one, they use HookedLmCall.
         ["src/Ampelum/Adapters/TwoStepAdapter.cs"] = 1,
         ["src/Ampelum/Metrics/LLMAsJudgeMetric.cs"] = 1,

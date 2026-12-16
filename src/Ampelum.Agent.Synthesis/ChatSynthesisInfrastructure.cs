@@ -1,17 +1,17 @@
 using System.Text.Json;
 using Microsoft.Extensions.AI;
+using SignalGrid.Ampelum.Agent.Yaml;
 using SignalGrid.Ampelum.Hooks;
 
 namespace SignalGrid.Ampelum.Agent.Synthesis;
 
 /// <summary>
 /// <see cref="ISynthesisInfrastructure"/> on an <see cref="IChatClient"/>: one model round trip per attempt with
-/// validate-and-retry (the rejection reasons go back to the model), versioned files with the previous one moved
-/// to a <c>.history</c> folder, and a metrics sidecar next to each file.
+/// validate-and-retry (the rejection reasons go back to the model), versioned files with the previous one kept
+/// in a <c>.history</c> folder, and a metrics sidecar next to each file.
 /// </summary>
 public sealed class ChatSynthesisInfrastructure(IChatClient chat, int maxAttempts = 3) : ISynthesisInfrastructure
 {
-    const string HistoryFolder = ".history";
     const string MetricsSuffix = ".metrics.json";
 
     public async Task<SynthesisResult> GenerateAndValidateAsync(
@@ -41,18 +41,10 @@ public sealed class ChatSynthesisInfrastructure(IChatClient chat, int maxAttempt
         return new SynthesisResult(content, false, maxAttempts, errors);
     }
 
-    public Task<string> WriteVersionedAsync(string canonicalPath, string content, string version, CancellationToken ct = default)
+    public async Task<string> WriteVersionedAsync(string canonicalPath, string content, string version, CancellationToken ct = default)
     {
-        var directory = Path.GetDirectoryName(canonicalPath)!;
-        Directory.CreateDirectory(directory);
-        if (File.Exists(canonicalPath))
-        {
-            var history = Path.Combine(directory, HistoryFolder);
-            Directory.CreateDirectory(history);
-            File.Move(canonicalPath, Path.Combine(history, $"{Path.GetFileNameWithoutExtension(canonicalPath)}-{version}{Path.GetExtension(canonicalPath)}"), overwrite: true);
-        }
-        File.WriteAllText(canonicalPath, content);
-        return Task.FromResult(canonicalPath);
+        await VersionedFile.WriteAsync(canonicalPath, content, version, ct).ConfigureAwait(false);
+        return canonicalPath;
     }
 
     public async Task<WorkflowMetrics?> ReadMetricsAsync(string canonicalPath, CancellationToken ct = default)
