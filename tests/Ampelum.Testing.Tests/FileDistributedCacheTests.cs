@@ -59,15 +59,36 @@ public sealed class FileDistributedCacheTests : IDisposable
     }
 
     [Fact]
-    public async Task GetAsync_Returns_Null_For_Corrupt_File()
+    public async Task A_write_killed_before_the_swap_leaves_the_old_entry_whole()
     {
         var cache = new FileDistributedCache(_directory);
-        var path = Path.Combine(_directory, "corrupt.json");
-        await File.WriteAllTextAsync(path, "{ not json", TestContext.Current.CancellationToken);
+        var ct = TestContext.Current.CancellationToken;
+        await cache.SetAsync("killed", new byte[] { 1, 1, 1 }, new DistributedCacheEntryOptions(), ct);
+        cache.BeforeSwap = () => throw new IOException("killed before the swap");
 
-        var result = await cache.GetAsync("corrupt", TestContext.Current.CancellationToken);
+        await Should.ThrowAsync<IOException>(
+            () => cache.SetAsync("killed", new byte[] { 2, 2, 2 }, new DistributedCacheEntryOptions(), ct));
 
-        result.ShouldBeNull();
+        (await cache.GetAsync("killed", ct)).ShouldBe(new byte[] { 1, 1, 1 });
+        Directory.GetFiles(_directory, "*.tmp").ShouldBeEmpty();
+    }
+
+    [Fact]
+    public async Task Damaged_entry_throws_and_writes_leave_no_temp_file()
+    {
+        var cache = new FileDistributedCache(_directory);
+        var ct = TestContext.Current.CancellationToken;
+
+        // A damaged entry throws and names its file; it is not silently treated as a miss.
+        var damaged = Path.Combine(_directory, "corrupt.json");
+        await File.WriteAllTextAsync(damaged, "{ not json", ct);
+        var ex = await Should.ThrowAsync<InvalidDataException>(() => cache.GetAsync("corrupt", ct));
+        ex.Message.ShouldContain("corrupt.json");
+
+        // A write through SetAsync reads back and leaves no temporary file behind.
+        await cache.SetAsync("written", [4, 5], new DistributedCacheEntryOptions(), ct);
+        (await cache.GetAsync("written", ct)).ShouldBe([4, 5]);
+        Directory.GetFiles(_directory, "*.tmp").ShouldBeEmpty();
     }
 
     [Fact]

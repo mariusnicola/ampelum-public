@@ -29,7 +29,12 @@ public sealed class BulkDocumentsPipelineTests
             _ownsCache = cacheDirectory is null;
             _cacheDirectory = cacheDirectory ?? Path.Combine(Path.GetTempPath(), $"ampelum-bulk-test-{Guid.NewGuid():N}");
             Handler = batchHandler ?? new FakeAnthropicBatchHandler();
-            var options = new BulkDocumentsOptions { BatchModel = BatchModel, PollInterval = TimeSpan.FromMilliseconds(1) };
+            var options = new BulkDocumentsOptions
+            {
+                BatchModel = BatchModel,
+                DocumentModel = "fake-document-model",
+                PollInterval = TimeSpan.FromMilliseconds(1),
+            };
             options = tweak?.Invoke(options) ?? options;
             Options = options;
             Pipeline = new BulkDocumentsPipeline(

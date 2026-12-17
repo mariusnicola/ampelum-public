@@ -124,6 +124,35 @@ public enum WorkflowStepKind
     /// sentence the person reads. <c>DurableWorkflowRuntime</c> never calls the handler for it.
     /// </summary>
     Escalate,
+    /// <summary>
+    /// Runs the workflow named by <c>Inputs["workflow"]</c> and waits for it; the other inputs become the called run's
+    /// trigger. A handler runs it: see <c>WorkflowCallStepHandler</c> in <c>Ampelum.Agent</c>.
+    /// </summary>
+    SubWorkflow,
+}
+
+/// <summary>The inputs of a step that calls a workflow: a <see cref="WorkflowStepKind.SubWorkflow"/> step, or a loop step that names one.</summary>
+[Experimental("AMPELUM_V09_PREVIEW")]
+public static class WorkflowCallInputs
+{
+    /// <summary>The input that names the called workflow.</summary>
+    public const string Workflow = "workflow";
+
+    /// <summary>For a loop step, the called result that ends the loop.</summary>
+    public const string Until = "until";
+
+    /// <summary>What is wrong with the call inputs of a step; null when they are fine or the step calls nothing.</summary>
+    public static string? Problem(WorkflowStepDefinition step)
+    {
+        ArgumentNullException.ThrowIfNull(step);
+        var loop = step.Kind == WorkflowStepKind.Loop && step.Inputs?.ContainsKey(Workflow) == true;
+        if (step.Kind != WorkflowStepKind.SubWorkflow && !loop) return null;
+        if (string.IsNullOrWhiteSpace(step.Inputs?.GetValueOrDefault(Workflow)))
+            return $"Step '{step.StepId}' calls a workflow and needs a non-blank '{Workflow}' input.";
+        return loop && string.IsNullOrWhiteSpace(step.Inputs.GetValueOrDefault(Until))
+            ? $"Loop step '{step.StepId}' calls a workflow and needs a non-blank '{Until}' input."
+            : null;
+    }
 }
 
 /// <summary>Declared maximum autonomy a workflow step or workflow may exercise without a human in the loop.</summary>
@@ -324,6 +353,12 @@ public sealed record WorkflowArtifact(
     string PolicyHash,
     WorkflowDefinition Definition);
 
+/// <summary>The step that started a called run.</summary>
+/// <param name="ExecutionId">The caller's execution.</param>
+/// <param name="StepId">The calling step.</param>
+[Experimental("AMPELUM_V09_PREVIEW")]
+public sealed record WorkflowParentRef(string ExecutionId, string StepId);
+
 /// <summary>Request to execute one named workflow version.</summary>
 [Experimental("AMPELUM_V09_PREVIEW")]
 public sealed record WorkflowExecutionRequest(
@@ -332,7 +367,8 @@ public sealed record WorkflowExecutionRequest(
     string InitiatorId,
     DateTimeOffset RequestedAt,
     IReadOnlyDictionary<string, string>? Inputs = null,
-    string? CorrelationId = null);
+    string? CorrelationId = null,
+    WorkflowParentRef? Parent = null);
 
 /// <summary>Lifecycle state reported by a workflow runtime.</summary>
 [Experimental("AMPELUM_V09_PREVIEW")]

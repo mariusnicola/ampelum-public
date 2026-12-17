@@ -54,8 +54,8 @@ public sealed class WorkflowInputException(string inputName, string path, string
 /// </remarks>
 public sealed class WorkflowConditions
 {
-    const string WhenPrefix = "when.";
-    const string OtherwiseInput = "otherwise";
+    internal const string WhenPrefix = "when.";
+    internal const string OtherwiseInput = "otherwise";
 
     /// <summary>The name of the execution's trigger input in expressions.</summary>
     public const string TriggerName = "trigger";
@@ -135,12 +135,17 @@ public sealed class WorkflowConditions
     public async Task<IReadOnlyDictionary<string, JsonElement>> ResolveInputsAsync(DurableWorkflowNodeContext context, CancellationToken ct = default)
     {
         ArgumentNullException.ThrowIfNull(context);
-        var resolved = new Dictionary<string, JsonElement>(StringComparer.Ordinal);
-        if (context.Step.Inputs is not { Count: > 0 } inputs) return resolved;
+        if (context.Step.Inputs is not { Count: > 0 } inputs) return new Dictionary<string, JsonElement>(StringComparer.Ordinal);
         var (values, names) = await ValuesAsync(context, ct).ConfigureAwait(false);
-        foreach (var (name, text) in inputs) resolved[name] = WorkflowTemplate.Resolve(name, text, values, names);
-        return resolved;
+        return Resolve(inputs, values, names);
     }
+
+    // For a caller without a state store: a path reads the trigger and the step's direct dependencies, no other step.
+    internal static IReadOnlyDictionary<string, JsonElement> ResolveFromDependencies(DurableWorkflowNodeContext context, IEnumerable<KeyValuePair<string, string>> inputs) =>
+        Resolve(inputs, ValuesOf(new DurableWorkflowSnapshot(context.Request, WorkflowExecutionStatus.Running, context.Dependencies, default)), NamesOf(context.Request.Workflow));
+
+    static Dictionary<string, JsonElement> Resolve(IEnumerable<KeyValuePair<string, string>> inputs, IReadOnlyDictionary<string, JsonNode?> values, IReadOnlySet<string> names) =>
+        inputs.ToDictionary(x => x.Key, x => WorkflowTemplate.Resolve(x.Key, x.Value, values, names), StringComparer.Ordinal);
 
     /// <summary>
     /// Checks the inputs of every branch step without running anything. Returns one error per mistake: a

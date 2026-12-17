@@ -43,6 +43,8 @@ public sealed partial class DurableWorkflowRuntime
 
             if (step.Kind == WorkflowStepKind.Timer) ValidateTimer(step);
 
+            if (WorkflowCallInputs.Problem(step) is { } callProblem) throw new ArgumentException(callProblem, nameof(definition));
+
             if (step.CompensationStepId is { } compensationId)
             {
                 var target = definition.Steps.FirstOrDefault(candidate => candidate.StepId == compensationId);
@@ -71,4 +73,7 @@ public sealed partial class DurableWorkflowRuntime
                 throw new ArgumentException($"Loop step '{step.StepId}' must declare a positive MaxIterations bound.", nameof(definition));
         }
     }
+
+    /// <summary>The name a <see cref="WorkflowStepKind.WaitForSignal"/> step waits for and <see cref="SignalAsync"/> accepts: its <c>Inputs["signal"]</c>, or its step id when that is absent or blank.</summary>
+    public static string SignalName(WorkflowStepDefinition step) => step.Inputs is not null && step.Inputs.TryGetValue("signal", out var name) && !string.IsNullOrWhiteSpace(name) ? name : step.StepId;
 }

@@ -1,4 +1,5 @@
-﻿using SignalGrid.Ampelum;
+﻿using Ampelum.Tests.Caching;
+using SignalGrid.Ampelum;
 using SignalGrid.Ampelum.Exceptions;
 using SignalGrid.Ampelum.Testing;
 using Microsoft.Extensions.AI;
@@ -216,7 +217,7 @@ public sealed class PredictStreamingTests
         var inner = new FakeChatClient()
             .EnqueueStreamingOutputs(new S { Q = "?", A = "Paris" })
             .EnqueueStreamingOutputs(new S { Q = "?", A = "Paris" });
-        var caching = new SignalGrid.Ampelum.Caching.AmpelumCachingChatClient(inner, cache);
+        var caching = new SignalGrid.Ampelum.Caching.AmpelumCachingChatClient(MetadataChatClient.WithModel(inner), cache);
         var sink = new InMemoryTraceSink();
         var ctx = new AmpelumContext(caching, new ChatAdapter(), sink, NullLoggerFactory.Instance);
         var predict = new Predict<S>(ctx);
@@ -261,7 +262,7 @@ public sealed class PredictStreamingTests
         var inner = new FakeChatClient()
             .EnqueueStreamingOutputs(new S { Q = "?", A = "Lyon" })
             .EnqueueStreamingOutputs(new S { Q = "?", A = "Lyon" });
-        var caching = new SignalGrid.Ampelum.Caching.AmpelumCachingChatClient(inner, cache);
+        var caching = new SignalGrid.Ampelum.Caching.AmpelumCachingChatClient(MetadataChatClient.WithModel(inner), cache);
         var ctx = new AmpelumContext(caching, new ChatAdapter(), NullTraceSink.Instance, NullLoggerFactory.Instance);
         var predict = new Predict<S>(ctx);
         var ct = TestContext.Current.CancellationToken;

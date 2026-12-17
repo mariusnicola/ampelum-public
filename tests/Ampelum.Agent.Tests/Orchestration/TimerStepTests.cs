@@ -9,7 +9,7 @@ namespace SignalGrid.Ampelum.Agent.Tests.Orchestration;
 /// <summary>Timer steps on the in-memory store, driven by a manual clock. No test sleeps.</summary>
 public sealed class TimerStepTests
 {
-    sealed class ManualClock(DateTimeOffset start) : TimeProvider
+    internal sealed class ManualClock(DateTimeOffset start) : TimeProvider
     {
         DateTimeOffset _now = start;
         public override DateTimeOffset GetUtcNow() => _now;

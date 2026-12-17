@@ -218,6 +218,8 @@ public static class WorkflowYamlCompiler
             // The Agent package holds WorkflowEscalations.ReasonOf; this package references only Contracts.
             if (step.Kind == WorkflowStepKind.Escalate && !(step.Inputs?.TryGetValue("reason", out var reason) == true && !string.IsNullOrWhiteSpace(reason)))
                 errors.Add($"Step '{step.StepId}' of kind escalate needs a non-blank 'reason' input.");
+
+            if (WorkflowCallInputs.Problem(step) is { } callProblem) errors.Add(callProblem);
         }
 
         WorkflowObjective? objective = null;

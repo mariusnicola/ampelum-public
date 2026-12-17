@@ -6,6 +6,55 @@ versioning follows [SemVer](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased] — v1.0-rc1.alpha.12
 
+### Workflows — `sub_workflow` step (a caller run waits for a called run)
+
+Experimental (`AMPELUM_V09_PREVIEW`).
+
+- **New `WorkflowStepKind.SubWorkflow`** and `WorkflowCallStepHandler`. The step names the workflow in
+  `Inputs["workflow"]`; its other inputs, with `{path}` parts resolved, become the called run's `trigger`.
+  Action: route call steps to `WorkflowCallStepHandler` in your handler.
+- **Caller:** the step waits while the called run runs. A succeeded run completes the step with
+  `{"status":"completed","execution":id,"result":...}`. A failed or cancelled run fails the step, and is not retried.
+- **Called run:** when its caller fails or is cancelled, the called run is cancelled too. Calls nest at most
+  16 runs below the first run.
+- **Restart:** resume the caller first. Then resume each unfinished called run named by `ChildExecutionId`, never both at once.
+- **Loop with `workflow`:** a loop step that names a workflow calls it once per pass. `until` names the result
+  that ends the loop. The step fails after `max_iterations` passes without it.
+- **Validation:** a call step without a non-blank `workflow` input, or a loop step without `until`, is rejected by
+  `ValidateDefinition` and `WorkflowYamlCompiler`. Action: add the input.
+- **Approval:** a finished called run wakes its caller with an approved decision whose `DecidedBy` is
+  `child.completed`. A host that asks a person to approve must check `DecidedBy`.
+- **Contracts:** `WorkflowExecutionRequest` gains optional `Parent`, `DurableWorkflowNodeSnapshot` gains
+  `ChildExecutionId`, and `DurableWorkflowNodeContext` gains `LoopIteration`. A switch over `WorkflowStepKind`
+  must handle `SubWorkflow`.
+
+### Tools — typed tools (`TypedToolSource`)
+
+- **New `TypedToolSource`** registers C# tools with a typed input record and a typed output record.
+  An input field is required unless its type is nullable. A missing, unknown or wrongly typed argument fails
+  the call before the tool runs. Numbers and booleans may arrive as text. Names are camel case and case sensitive.
+  An output that does not fit its record fails the call.
+- **Changed:** a tool step with no argument resolver now passes its YAML `inputs`, with `{path}` parts resolved
+  against the trigger and the step's direct dependencies. A part with no value fails the step.
+  Action: check tool steps that declare inputs. To read other steps or records, set `ResolveArgsAsync`.
+
+### Caching — response cache key and storage
+
+- **Changed key:** the key now covers the whole request, the client's default model id, the provider address and
+  the stream flag. Old entries are not reused; the cache refills.
+- **Throws `NotSupportedException`** when neither `ChatOptions.ModelId` nor the client's default model id is set.
+  Action: set `ChatOptions.ModelId` on a request that goes through a router.
+- **Throws `NotSupportedException`** for a request with `RawRepresentationFactory`, `ContinuationToken` or
+  `AllowBackgroundResponses`.
+- **Not stored:** an empty answer, an answer cut off by length, and an answer filtered by content filter.
+- **Damaged cache file:** `FileDistributedCache` (`Ampelum.Testing`) throws `InvalidDataException` naming the file,
+  instead of a miss. The file is not deleted. Action: delete the named file. Writes go through a temporary file.
+
+### Samples
+
+- **`BulkDocumentsOptions.DocumentModel`** (sample only): required. Every document call names this model.
+  The sample reads it from `OPENROUTER_MODEL_1`.
+
 ### Audit — EventType tamper detection restored via SchemaVersion (closes alpha.11 trade-off)
 
 - **New `AuditEntry.SchemaVersion` property** (default `1`). Selects the

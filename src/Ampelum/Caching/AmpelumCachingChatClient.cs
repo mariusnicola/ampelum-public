@@ -1,28 +1,23 @@
-﻿using System.Globalization;
-using System.Security.Cryptography;
+﻿using System.Security.Cryptography;
 using System.Text;
-using System.Text.Json;
 using Microsoft.Extensions.AI;
 using Microsoft.Extensions.Caching.Distributed;
 
 namespace SignalGrid.Ampelum.Caching;
 
 /// <summary>
-/// Subclass of MEAI's <see cref="DistributedCachingChatClient"/> with an explicit SHA256 key
-/// formula per spec Â§4.7.1. Annotates cache-hit responses via
+/// Subclass of MEAI's <see cref="DistributedCachingChatClient"/> that keys each request with
+/// <see cref="TokenCache.BuildKey"/>. Annotates cache-hit responses via
 /// <c>ChatResponse.AdditionalProperties["SignalGrid.Ampelum.cache_hit"] = true</c>.
 /// </summary>
 /// <remarks>
-/// Key is computed from six fields separated by ASCII unit-separator (0x1F):
-/// model, temperature, system messages, non-system messages, max_tokens, response_format.
-/// The following fields are intentionally excluded: TopP, Seed, Tools, StopSequences.
+/// The key covers the whole request (see <see cref="TokenCache.BuildKey"/>), plus the client's default
+/// model id and provider address, and the stream flag. A request the key cannot represent throws
+/// <see cref="NotSupportedException"/>. An empty, cut-off or filtered answer, or a failed call, is not stored.
 /// </remarks>
 public class AmpelumCachingChatClient : DistributedCachingChatClient
 {
-    // ASCII control separators used as unambiguous field delimiters
-    const byte UnitSep = 0x1F;    // field separator within the hash buffer
-    const char RecordSep = (char)0x1E; // record separator used when joining multi-message text
-    const char GroupSep = (char)0x1D;  // group separator used between role and text
+    const byte UnitSep = 0x1F; // field separator within the hash buffer
 
     /// <summary>
     /// Initialises a new <see cref="AmpelumCachingChatClient"/> that wraps <paramref name="innerClient"/>
@@ -54,19 +49,54 @@ public class AmpelumCachingChatClient : DistributedCachingChatClient
         ChatOptions? options,
         params ReadOnlySpan<object?> additionalValues)
     {
-        var list = messages as IList<ChatMessage> ?? messages.ToList();
+        if (!TokenCache.IsCacheable(options))
+            throw new NotSupportedException(
+                "Request cannot be cached: it carries RawRepresentationFactory, a ContinuationToken or " +
+                "AllowBackgroundResponses, which the cache key cannot represent.");
+
+        var metadata = GetService(typeof(ChatClientMetadata)) as ChatClientMetadata;
+        if (string.IsNullOrEmpty(options?.ModelId) && string.IsNullOrEmpty(metadata?.DefaultModelId))
+            throw new NotSupportedException(
+                "Request cannot be cached: neither the request (ModelId) nor the client (default model id) names a model, " +
+                "so two models could share one key.");
 
         using var buf = new System.IO.MemoryStream();
-        WriteField(buf, Utf8(options?.ModelId ?? ""));                        // 1 model
-        WriteField(buf, Utf8(FormatTemperature(options?.Temperature)));       // 2 temperature
-        WriteField(buf, Utf8(JoinSystemText(list)));                          // 3 system messages
-        WriteField(buf, Utf8(JoinNonSystemText(list)));                       // 4 non-system messages
-        WriteField(buf, Utf8(FormatMaxTokens(options?.MaxOutputTokens)));     // 5 max_tokens
-        WriteField(buf, Utf8(FormatResponseFormat(options?.ResponseFormat))); // 6 response_format
+        WriteField(buf, Utf8(TokenCache.BuildKey(messages, options)));       // the whole request
+        WriteField(buf, Utf8(metadata?.DefaultModelId ?? ""));               // client default model id
+        WriteField(buf, Utf8(metadata?.ProviderUri?.ToString() ?? ""));      // server address
         foreach (var v in additionalValues)
             WriteField(buf, Utf8(v?.ToString() ?? "null")); // includes MEAI's stream/non-stream discriminator
 
         return Convert.ToHexStringLower(SHA256.HashData(buf.ToArray()));
+    }
+
+    /// <summary>Stores a response only when it is a real answer (see <see cref="IsStorable"/>).</summary>
+    protected override Task WriteCacheAsync(string key, ChatResponse value, CancellationToken cancellationToken) =>
+        IsStorable(value)
+            ? base.WriteCacheAsync(key, value, cancellationToken)
+            : SkipStore(key, value.FinishReason);
+
+    /// <summary>Stores streamed updates only when the coalesced answer is a real answer.</summary>
+    protected override Task WriteCacheStreamingAsync(
+        string key, IReadOnlyList<ChatResponseUpdate> updates, CancellationToken cancellationToken)
+    {
+        var response = updates.ToChatResponse();
+        return IsStorable(response)
+            ? base.WriteCacheStreamingAsync(key, updates, cancellationToken)
+            : SkipStore(key, response.FinishReason);
+    }
+
+    // An answer is stored when it has text or a tool call, and was not cut off or filtered.
+    static bool IsStorable(ChatResponse response) =>
+        response.FinishReason != ChatFinishReason.Length
+        && response.FinishReason != ChatFinishReason.ContentFilter
+        && (!string.IsNullOrWhiteSpace(response.Text)
+            || response.Messages.Any(m => m.Contents.Any(c => c is FunctionCallContent)));
+
+    static Task SkipStore(string key, ChatFinishReason? reason)
+    {
+        E2ETrace.Log($"NOT STORED (bad answer, finish={reason?.Value ?? "none"}) key={key[..Math.Min(8, key.Length)]}...");
+        return Task.CompletedTask;
     }
 
     /// <summary>
@@ -114,46 +144,4 @@ public class AmpelumCachingChatClient : DistributedCachingChatClient
 
     static byte[] Utf8(string s) => Encoding.UTF8.GetBytes(s);
 
-    static string FormatTemperature(float? t) =>
-        t is null ? "null" : t.Value.ToString("R", CultureInfo.InvariantCulture);
-
-    static string FormatMaxTokens(int? m) =>
-        m is null ? "null" : m.Value.ToString(CultureInfo.InvariantCulture);
-
-    static string FormatResponseFormat(ChatResponseFormat? rf) =>
-        rf switch
-        {
-            null => "null",
-            ChatResponseFormatJson j when j.Schema is JsonElement schema => schema.GetRawText(),
-            ChatResponseFormatJson => "json",
-            _ => rf.GetType().Name,
-        };
-
-    static string JoinSystemText(IList<ChatMessage> messages)
-    {
-        var sb = new StringBuilder();
-        foreach (var m in messages)
-        {
-            if (m.Role == ChatRole.System)
-            {
-                sb.Append(m.Text);
-                sb.Append(RecordSep);
-            }
-        }
-        return sb.ToString();
-    }
-
-    static string JoinNonSystemText(IList<ChatMessage> messages)
-    {
-        var sb = new StringBuilder();
-        foreach (var m in messages)
-        {
-            if (m.Role != ChatRole.System)
-            {
-                sb.Append(m.Role.Value).Append(GroupSep).Append(m.Text);
-                sb.Append(RecordSep);
-            }
-        }
-        return sb.ToString();
-    }
 }

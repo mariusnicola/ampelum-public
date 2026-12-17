@@ -273,9 +273,9 @@ public sealed class EscalateTests
         ((int)kind).ShouldBe(number);
 
     [Fact]
-    public void E8_Escalate_IsTheNewLastMember()
+    public void E8_Escalate_KeepsItsNumber_AndSubWorkflowIsTheLastMember()
     {
         ((int)WorkflowStepKind.Escalate).ShouldBe(13);
-        Enum.GetValues<WorkflowStepKind>().Max().ShouldBe(WorkflowStepKind.Escalate);
+        Enum.GetValues<WorkflowStepKind>().Max().ShouldBe(WorkflowStepKind.SubWorkflow);
     }
 }

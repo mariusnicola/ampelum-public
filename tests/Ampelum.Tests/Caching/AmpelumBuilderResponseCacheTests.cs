@@ -43,7 +43,7 @@ public sealed class AmpelumBuilderResponseCacheTests
             .EnqueueOutputs(new S { Q = "?", A = "Paris" })
             .EnqueueOutputs(new S { Q = "?", A = "Paris" });
         var cache = MemCache();
-        sc.AddSingleton<IChatClient>(inner);
+        sc.AddSingleton<IChatClient>(MetadataChatClient.WithModel(inner));
         var sink = new InMemoryTraceSink();
         sc.AddSingleton<ITraceSink>(sink);
         var builder = sc.AddAmpelum();
@@ -99,7 +99,7 @@ public sealed class AmpelumBuilderResponseCacheTests
             .EnqueueOutputs(new S { Q = "?", A = "Rome" })
             .EnqueueOutputs(new S { Q = "?", A = "Rome" });
         var sink = new InMemoryTraceSink();
-        sc.AddSingleton<IChatClient>(inner);  // ImplementationInstance path
+        sc.AddSingleton<IChatClient>(MetadataChatClient.WithModel(inner));  // ImplementationInstance path
         sc.AddSingleton<ITraceSink>(sink);
         var builder = sc.AddAmpelum();
         builder.WithResponseCache(MemCache());
@@ -126,7 +126,7 @@ public sealed class AmpelumBuilderResponseCacheTests
             .EnqueueOutputs(new S { Q = "?", A = "Berlin" })
             .EnqueueOutputs(new S { Q = "?", A = "Berlin" });
         var sink = new InMemoryTraceSink();
-        sc.AddSingleton<IChatClient>(_ => inner);  // ImplementationFactory path
+        sc.AddSingleton<IChatClient>(_ => MetadataChatClient.WithModel(inner));  // ImplementationFactory path
         sc.AddSingleton<ITraceSink>(sink);
         var builder = sc.AddAmpelum();
         builder.WithResponseCache(MemCache());
@@ -147,7 +147,7 @@ public sealed class AmpelumBuilderResponseCacheTests
     /// <summary>A minimal IChatClient that always returns a fixed, parseable response.</summary>
     sealed class StubChatClient : IChatClient
     {
-        public ChatClientMetadata Metadata { get; } = new(nameof(StubChatClient));
+        public ChatClientMetadata Metadata { get; } = new(nameof(StubChatClient), null, "stub-model");
         public Task<ChatResponse> GetResponseAsync(
             IEnumerable<ChatMessage> messages,
             ChatOptions? options = null,
@@ -158,7 +158,8 @@ public sealed class AmpelumBuilderResponseCacheTests
             IEnumerable<ChatMessage> messages,
             ChatOptions? options = null,
             CancellationToken cancellationToken = default) => throw new NotSupportedException();
-        public object? GetService(Type serviceType, object? serviceKey = null) => null;
+        public object? GetService(Type serviceType, object? serviceKey = null) =>
+            serviceType == typeof(ChatClientMetadata) ? Metadata : null;
         public void Dispose() { }
     }
 
@@ -204,7 +205,7 @@ public sealed class AmpelumBuilderResponseCacheTests
         var inner = new FakeChatClient()
             .EnqueueOutputs(new S { Q = "?", A = "Paris" });
         var sink = new InMemoryTraceSink();
-        sc.AddSingleton<IChatClient>(inner);
+        sc.AddSingleton<IChatClient>(MetadataChatClient.WithModel(inner));
         sc.AddSingleton<ITraceSink>(sink);
         var builder = sc.AddAmpelum();
         builder.WithResponseCache(MemCache());

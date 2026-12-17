@@ -31,6 +31,7 @@ public sealed class BulkDocumentsPipeline : IDisposable
         IDistributedCache cache,
         BulkDocumentsOptions options)
     {
+        ArgumentException.ThrowIfNullOrWhiteSpace(options.DocumentModel, "DocumentModel");
         _batch = batch;
         _options = options;
 
@@ -58,6 +59,10 @@ public sealed class BulkDocumentsPipeline : IDisposable
         }
         builder.AddRateLimit(options.RateLimit);
         builder.WithResponseCache(cache);
+
+        // Every single-document call names its model: the cache keys on it, and the routed client reports none.
+        services.AddScoped(sp => new Predict<SummarySignature>(sp.GetRequiredService<AmpelumContext>()
+            with { DefaultChatOptions = new ChatOptions { ModelId = options.DocumentModel } }));
 
         // Re-asks the model with the parse error when a reply does not fit the signature.
         services.AddSingleton<IHook>(new RetryHook(maxRecoveryAttempts: options.ParseRecoveryAttempts));
